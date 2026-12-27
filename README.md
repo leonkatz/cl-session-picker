@@ -445,8 +445,11 @@ waits for the transcript to record a *manual* compaction. An optional workflow
 for that last turn goes in `~/.config/claude-session/precompact-prompt.txt`; the
 first message on resume comes from
 `~/.config/claude-session/resume-after-compact-prompt.txt` or a one-line
-default. `CL_COMPACT_TIMEOUT` (default 600s) bounds the whole phase, for all
-sessions at once. If no token arrives in time the session is asked for a
+default. `CL_COMPACT_TIMEOUT` (default 600s) bounds the **waiting**, for all
+sessions at once; like the handoff budget it starts once every session has been
+asked, and the asking is never cut short (each send is bounded by
+`CL_HANDOFF_SEND_TIMEOUT`, and an ask that did not arrive whole is re-typed
+once). If no token arrives in time the session is asked for a
 handoff instead; if a session compacts on its own before `/compact`, it is not
 compacted twice; if no compaction is confirmed after `/compact`, it resumes
 as-is. A handoff written by hand with `cl handoff` is not used by a
