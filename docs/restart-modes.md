@@ -210,9 +210,13 @@ from the handoff budget **(R)**. It bounds the wait, not the asking: the
 window opens once every pre-compact ask has gone out and been checked, as the
 handoff budget does. Dispatch is bounded per session instead, by
 `CL_HANDOFF_SEND_TIMEOUT` (default 20s) for each send, plus one re-type of an
-ask that did not arrive whole. Worst-case wall clock for a stop is therefore
-`CL_COMPACT_TIMEOUT + CL_HANDOFF_BUDGET` plus dispatch, and dispatch grows with
-the number of unresponsive panes.
+ask that did not arrive whole (never into a session still working, whose input
+is queued). Worst-case wall clock for a stop is therefore
+`CL_COMPACT_TIMEOUT + CL_HANDOFF_BUDGET` plus dispatch, plus the `/compact`
+send for a session that replies just before the window closes (each bounded by
+`CL_HANDOFF_SEND_TIMEOUT`). Dispatch grows with the number of sessions: about a
+second for a healthy pane, up to twice `CL_HANDOFF_SEND_TIMEOUT` for a wedged
+one.
 
 ### Fallbacks
 
