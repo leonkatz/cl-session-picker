@@ -3457,11 +3457,13 @@ claude_registry_other_pids() {
   command -v jq >/dev/null 2>&1 || return 0
   for f in "$dir"/*.json; do
     [ -f "$f" ] || continue
-    rsid=$(jq -r '.sessionId // empty' "$f" 2>/dev/null)
+    # One jq per file for all three fields; procStart has spaces, never tabs.
+    IFS=$'\t' read -r rsid pid want < <(jq -r \
+      '[(.sessionId // "" | tostring), (.pid // "" | tostring), (.procStart // "" | tostring)] | @tsv' \
+      "$f" 2>/dev/null) || continue
     [ -n "$rsid" ] && [ "$rsid" != "$sid" ] || continue
-    pid=$(jq -r '.pid // empty' "$f" 2>/dev/null)
     case "$pid" in ''|*[!0-9]*) continue ;; esac
-    want=$(jq -r '.procStart // empty' "$f" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//')
+    want=$(printf '%s' "$want" | tr -s ' ' | sed 's/^ //; s/ $//')
     [ -n "$want" ] || continue
     now=$(TZ=UTC ps -p "$pid" -o lstart= 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//')
     [ -n "$now" ] && [ "$now" = "$want" ] && printf '%s\n' "$pid"
