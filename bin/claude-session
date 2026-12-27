@@ -3448,8 +3448,46 @@ tmux_owned() {
   [ -n "$s2" ] && [ "$s2" != "-" ] && [ "$s2" = "$3" ]
 }
 
+# claude_registry_other_pids <sid>: the live pids Claude Code's registry records
+# for sessions OTHER than <sid>, each proven by its start time as in
+# claude_registry_pid, one per line. Nothing without the directory or jq.
+claude_registry_other_pids() {
+  local sid="$1" dir="${CL_CLAUDE_SESSIONS_DIR:-$HOME/.claude/sessions}" f rsid pid want now
+  [ -d "$dir" ] || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  for f in "$dir"/*.json; do
+    [ -f "$f" ] || continue
+    # One jq per file for all three fields; procStart has spaces, never tabs.
+    IFS=$'\t' read -r rsid pid want < <(jq -r \
+      '[(.sessionId // "" | tostring), (.pid // "" | tostring), (.procStart // "" | tostring)] | @tsv' \
+      "$f" 2>/dev/null) || continue
+    [ -n "$rsid" ] && [ "$rsid" != "$sid" ] || continue
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
+    want=$(printf '%s' "$want" | tr -s ' ' | sed 's/^ //; s/ $//')
+    [ -n "$want" ] || continue
+    now=$(TZ=UTC ps -p "$pid" -o lstart= 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//')
+    [ -n "$now" ] && [ "$now" = "$want" ] && printf '%s\n' "$pid"
+  done
+  return 0
+}
+
+# pid_under_panes <pid> <panes> [stop-at]: does <pid>, or an ancestor, appear in
+# <panes> (" pid pid … ")? Walking up stops, answering no, at [stop-at]. Bounded,
+# because ps may hand back junk for a dying pid.
+pid_under_panes() {
+  local p="$1" panes="$2" stop_at="${3:-}" hops=0
+  while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && [ "$hops" -lt 64 ]; do
+    [ -n "$stop_at" ] && [ "$p" = "$stop_at" ] && return 1
+    case "$panes" in *" $p "*) return 0 ;; esac
+    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+    hops=$((hops + 1))
+  done
+  return 1
+}
+
 # tmux_claude_binding <tmux-session> <sid> <name>: may the stop kill this tmux
-# session as this Claude session? Prints bound, unbound, or foreign:<agent>.
+# session as this Claude session? Prints bound, unbound, shared:<pid>, or
+# foreign:<agent>.
 #
 # The NAME is derived and can collide, so it is not authority. A stamp can
 # only refuse: one for another agent marks someone else's work (foreign).
@@ -3463,8 +3501,14 @@ tmux_owned() {
 #     row moves on, so a mismatch is routine, not proof of a foreigner.
 #   - this exact SID.
 # An unbound session is asked about, never killed silently.
+#
+# Bound is still not enough when the tmux session ALSO runs another live Claude
+# session (shared:<pid>): with a name collision, or a Claude started from inside
+# another session's pane, killing the tmux session would end that one too. So
+# that is asked about as well. Another Claude below this one's own process (a
+# `claude -p` it ran, say) is this session's work, not another's.
 tmux_claude_binding() {
-  local t="$1" sid="$2" name="$3" a s pid p hops=0 panes
+  local t="$1" sid="$2" name="$3" a s pid panes other
   a=$(tmux show-option -qv -t "=$t:" "@cl_agent" 2>/dev/null)
   s=$(tmux show-option -qv -t "=$t:" "@cl_sid" 2>/dev/null)
   if [ -n "$a" ] && [ "$a" != "claude" ]; then
@@ -3475,14 +3519,17 @@ tmux_claude_binding() {
   pid=$(session_pid "$sid" claude "$name")
   if [ -n "$pid" ]; then
     panes=" $(tmux list-panes -s -t "=$t" -F '#{pane_pid}' 2>/dev/null | tr '\n' ' ')"
-    p="$pid"
     # Walk up from the tied process: a pane may run it directly or through a
-    # shell or wrapper. Bounded, because ps may hand back junk for a dying pid.
-    while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && [ "$hops" -lt 64 ]; do
-      case "$panes" in *" $p "*) printf 'bound\n'; return 0 ;; esac
-      p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
-      hops=$((hops + 1))
-    done
+    # shell or wrapper.
+    if pid_under_panes "$pid" "$panes"; then
+      for other in $(claude_registry_other_pids "$sid"); do
+        [ "$other" = "$pid" ] && continue
+        if pid_under_panes "$other" "$panes" "$pid"; then
+          printf 'shared:%s\n' "$other"; return 0
+        fi
+      done
+      printf 'bound\n'; return 0
+    fi
   fi
   printf 'unbound\n'
 }
@@ -4039,6 +4086,10 @@ retire_session() {
           # This outranks any idle proof: the proof is about a transcript, and
           # nothing ties that transcript to what is running in this session.
           ask_why="cl cannot tie the tmux session at $t to this session (no matching stamp, and its process is not in that session's panes)$( [ "$idle_proven" = "ask" ] && printf '; also, %s' "$ask_why" )"
+          idle_proven="ask" ;;
+        shared:*)
+          # Bound, but killing the tmux session kills the other one too.
+          ask_why="the tmux session at $t also runs another Claude session (pid ${_tb#shared:}), which killing it would end too$( [ "$idle_proven" = "ask" ] && printf '; also, %s' "$ask_why" )"
           idle_proven="ask" ;;
       esac
     fi

@@ -477,10 +477,23 @@ rs() { # <idle-proven> -> the retire_session status
     retire_session N sid N 0 claude "$1" 2>/dev/null
     echo $? )
 }
+rs_err() { # <idle-proven> -> what retire_session says (its prompt included)
+  ( . "$LIB"
+    agent_hint() { printf claude; }
+    tmux() { case "$1" in has-session) return 0 ;; kill-session) return 0 ;; esac; return 1; }
+    session_busy() { return 0; }
+    close_iterm_tab() { :; }
+    tmux_claude_binding() { printf '%s\n' "${RS_BIND:-bound}"; }
+    _rs_recheck() { :; }
+    read() { ans=n; return 0; }
+    retire_session N sid N 0 claude "$1" 2>&1 >/dev/null )
+}
 check "without proof of rest, a busy-looking session is asked about (and kept)" "1" "$(rs 0)"
 check "with it, the prompt is skipped and the session stopped" "0" "$(rs 1)"
 check "an unbound session is asked about even with the proof (and kept)" "1" "$(RS_BIND=unbound rs 1)"
 check "a foreign-stamped one is not cl's to stop, whatever the proof" "4" "$(RS_BIND=foreign:codex rs 1)"
+check "one another Claude shares is asked about even with the proof (and kept)" "1" "$(RS_BIND=shared:4242 rs 1)"
+contains "…naming the other session's pid" "$(RS_BIND=shared:4242 rs_err 1)" "also runs another Claude session (pid 4242)"
 
 echo "the token counts only once the transcript has stopped growing"
 reset
