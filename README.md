@@ -322,6 +322,16 @@ it launched with; only a fresh launch upgrades).
   mid-write has none, so it is filed under `incomplete/` and the session
   resumes rather than continuing from a truncation. So a skipped, failed or
   half-written handoff costs you the rotation, never the session.
+  - **A row is let go only once its agent is seen up.** A tmux session that
+    exists says only that tmux ran a command. So after launching, `cl start`
+    waits (at most `CL_START_CHECK`, default 20s, for all sessions together)
+    for each agent to be up on its own session: for Claude, Claude Code's
+    session registry naming that session id for a process inside the new tmux
+    session (for a new session, any registered Claude there); for Codex, its
+    `resume <id>` process there. One that is never seen keeps its row and is
+    reported; nothing is killed, and the next `cl start` leaves it alone while
+    it runs and relaunches it once it is gone. On the bare-iTerm path the tab
+    does the launch, so every row is kept, as before.
   - Rotating renames the handoff **once**, straight to its permanent home under
     `consumed/`, and hands that path to the replacement — a path given to
     another process is never renamed again. A refused launch puts it back

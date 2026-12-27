@@ -901,21 +901,20 @@ check "…nothing was filed as consumed"         "0" "$(ls "$RB/consumed" 2>/dev
 check "…and it sits in exactly one place, not two" "1" \
   "$(( $([ -f "$RB/T-Big.md" ] && echo 1 || echo 0) + $(ls "$RB/consumed" 2>/dev/null | grep -c .) ))"
 
-echo "a start whose launch is refused keeps its row for a retry"
-# tmux is the shape where this process can see acceptance, so it is the shape
-# that can prove retention. An occupied tmux name makes creation fail.
+echo "a start whose agent does not come up keeps its row for a retry"
+# tmux is the shape where this process can look for the agent, so it is the
+# shape that can prove retention. No claude is on this PATH, so the pane's
+# command fails and takes the tmux session with it.
 RT="$FIX/retain"; mkdir -p "$RT"
-rtmux new-session -d -s "claude-RetainMe" -c "$FIX" 'sleep 30'
 printf '[{"name":"RetainMe","sid":"sid-retain","cwd":"%s"}]\n' "$FIX/work1" > "$STATEDIR/state.json"
 env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" TMUX_TMPDIR="$TMUX_TMPDIR" \
   CL_HANDOFF_DIR="$RT" CL_HANDOFF_FALLBACK_BASE="$FIX/rt-fb" \
   bash "$CL" start >/dev/null 2>&1
-# The name is already taken, so cl start reports it live and opens no tab; the
-# row is consumed normally. The property that matters is that state.json is
-# never left describing a session that was neither started nor retained.
-check "state.json is not left with a stale unstarted row" "0" \
+# Accepting the new-session is not the agent starting: the row has to outlive
+# a launch that never came up, or the session is lost.
+check "the row is kept for a retry" "1" \
   "$(jq -r '.[]?|select(.name=="RetainMe" and .sid=="sid-retain")|.name' "$STATEDIR/state.json" 2>/dev/null | grep -c .)"
-rtmux kill-session -t "claude-RetainMe" >/dev/null 2>&1 || true
+rm -f "$STATEDIR/state.json"
 
 echo "an incomplete handoff is never claimed"
 IC="$FIX/incomplete-claim"; mkdir -p "$IC"
