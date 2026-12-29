@@ -322,12 +322,26 @@ it launched with; only a fresh launch upgrades).
   mid-write has none, so it is filed under `incomplete/` and the session
   resumes rather than continuing from a truncation. So a skipped, failed or
   half-written handoff costs you the rotation, never the session.
+  - **A row is let go only once its agent is seen up.** A tmux session that
+    exists says only that tmux ran a command. So after launching, `cl start`
+    waits (`CL_START_CHECK` seconds of real time, default 90, for all sessions
+    together, and no longer than it takes to see them all; a soft limit, since
+    every session gets one look and a look under way is not cut short)
+    for each agent to be up on its own session: for Claude, Claude Code's
+    session registry naming that session id for a process inside the new tmux
+    session (for a new session, any registered Claude there); for Codex, its
+    `resume <id>` process there. One that is never seen keeps its row and is
+    reported; nothing is killed, and the next `cl start` leaves it alone while
+    it runs and relaunches it once it is gone. On the bare-iTerm path the tab
+    does the launch, so every row is kept, as before.
   - Rotating renames the handoff **once**, straight to its permanent home under
     `consumed/`, and hands that path to the replacement — a path given to
-    another process is never renamed again. A refused launch puts it back
-    (unless something newer has appeared meanwhile) and keeps the session's row
+    another process is never renamed again. A refused launch puts it
+    back (unless something newer has appeared meanwhile) and keeps the session's row
     in the restart list, so `cl start` just retries it and the command exits
-    non-zero. The rename is atomic, so two starts racing for one handoff give
+    non-zero. Once tmux has accepted a launch, it stays filed even if the
+    tmux session then closes: that does not prove the replacement is not
+    running and reading it. The kept row resumes the previous session whole. The rename is atomic, so two starts racing for one handoff give
     exactly one rotation and one ordinary resume.
   - Which way a session comes back is **recorded on its saved row**, not guessed
     from whichever file survived: `cl stop` marks it resume-only when no handoff
