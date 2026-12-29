@@ -324,7 +324,8 @@ it launched with; only a fresh launch upgrades).
   half-written handoff costs you the rotation, never the session.
   - **A row is let go only once its agent is seen up.** A tmux session that
     exists says only that tmux ran a command. So after launching, `cl start`
-    waits (at most `CL_START_CHECK`, default 20s, for all sessions together)
+    waits (about `CL_START_CHECK` seconds of real time at most, default 90,
+    for all sessions together, and no longer than it takes to see them all)
     for each agent to be up on its own session: for Claude, Claude Code's
     session registry naming that session id for a process inside the new tmux
     session (for a new session, any registered Claude there); for Codex, its
@@ -334,8 +335,8 @@ it launched with; only a fresh launch upgrades).
     does the launch, so every row is kept, as before.
   - Rotating renames the handoff **once**, straight to its permanent home under
     `consumed/`, and hands that path to the replacement — a path given to
-    another process is never renamed again. A refused launch puts it back
-    (unless something newer has appeared meanwhile) and keeps the session's row
+    another process is never renamed again. A refused launch, or one whose tmux
+    session is already gone at the check above, puts it back (unless something newer has appeared meanwhile) and keeps the session's row
     in the restart list, so `cl start` just retries it and the command exits
     non-zero. The rename is atomic, so two starts racing for one handoff give
     exactly one rotation and one ordinary resume.

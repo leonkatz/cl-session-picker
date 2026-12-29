@@ -746,9 +746,9 @@ stale_elapsed=$(( $(date +%s) - start ))
 stale="$(cat "$FIX/stale.out")"
 check "every one of them is typed again" "5" "$(grep -c 'did not arrive whole' "$FIX/stale.out")"
 check "…and each reported unconfirmed, once" "5" "$(grep -c 'could not confirm' "$FIX/stale.out")"
-# Two shared 3s windows plus dispatch and kills is ~10s; one window per session
-# would be 3 + 5×3 = 18s of verification alone.
-check "…in two shared windows, not one per session (${stale_elapsed}s)" "1" "$([ "$stale_elapsed" -lt 16 ] && echo 1 || echo 0)"
+# Two shared 3s windows plus dispatch and kills is ~13s; one window per session
+# would be 3 + 5×3 = 18s of verification alone, before either.
+check "…in two shared windows, not one per session (${stale_elapsed}s)" "1" "$([ "$stale_elapsed" -lt 18 ] && echo 1 || echo 0)"
 contains "…and their handoffs still land" "$stale" "5 of 5 asked handoff(s) landed"
 rtmux kill-server >/dev/null 2>&1
 

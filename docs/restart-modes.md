@@ -143,12 +143,14 @@ that the transcript exists and that its last boundary is the one the stop
 recorded on the row. On tmux, `has-session` is polled about 5s after launch. A
 failure resumes plainly and is reported.
 
-**A launch counts only once its agent is seen up.** Every tmux launch, in any
-mode, is then checked for at most `CL_START_CHECK` seconds (default 20, shared
-by all of them): a Claude registry entry for the session id (any id, for a
-fresh launch) whose process runs inside the tmux session, or a Codex
-`resume <id>` process there. A launch not seen keeps its row in the restart
-list and is reported; it is never killed.
+**A launch counts only once its agent is seen up.** Every tmux launch except a
+Codex `fresh` one, which has its own check, is then checked for about
+`CL_START_CHECK` seconds of real time at most (default 90, shared by all of
+them, and over once all are seen): a Claude registry entry for the session id
+(any id, for a fresh or rotated launch) whose process runs inside the tmux
+session, or a Codex `resume <id>` process there. A launch not seen keeps its
+row in the restart list and is reported; it is never killed. If a rotated
+launch's tmux session is already gone, its handoff is put back too.
 
 ### Which pane is this session
 

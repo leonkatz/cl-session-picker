@@ -307,7 +307,7 @@ run() { # [VAR=value...] -- <cl args...>
   while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do envs+=("$1"); shift; done
   shift
   ( cd "$FIX" && env -i HOME="$HOME" CODEX_HOME="$CODEX_HOME" PATH="$FIX/bin:/usr/bin:/bin" TMUX_TMPDIR="$TMUX_TMPDIR" \
-      FAKE_CALLS="$FIX/calls" FAKE_STUB_PIDS="$FIX/stub.pids" CL_COORD_REARM="$FIX/rearm.sh" CL_HANDOFF_BUDGET=1 CL_CODEX_RPC_TIMEOUT=2 \
+      FAKE_CALLS="$FIX/calls" FAKE_STUB_PIDS="$FIX/stub.pids" CL_COORD_REARM="$FIX/rearm.sh" CL_HANDOFF_BUDGET=1 CL_CODEX_RPC_TIMEOUT=2 CL_START_CHECK=2 \
       ${envs[@]+"${envs[@]}"} bash "$CL" "$@" 2>&1 )
 }
 # line_of <pattern>: the call log's first line matching, by number (0 = none).
@@ -468,7 +468,7 @@ echo "an interrupt while the app-server is open leaves no clrpc directory"
 reset; write_row fresh; rm -f "$FIX/server.pids"
 mkdir -p "$FIX/tmpdir"
 set -m
-( cd "$FIX" && exec env -i HOME="$HOME" CODEX_HOME="$CODEX_HOME" PATH="$FIX/bin:/usr/bin:/bin" TMUX_TMPDIR="$TMUX_TMPDIR" \
+( cd "$FIX" && exec env -i HOME="$HOME" CODEX_HOME="$CODEX_HOME" PATH="$FIX/bin:/usr/bin:/bin" TMUX_TMPDIR="$TMUX_TMPDIR" CL_START_CHECK=2 \
     TMPDIR="$FIX/tmpdir" FAKE_CALLS="$FIX/calls" FAKE_STUB_PIDS="$FIX/stub.pids" FAKE_FAIL=noreply FAKE_SERVER_PIDS="$FIX/server.pids" \
     CL_COORD_REARM="$FIX/rearm.sh" CL_CODEX_RPC_TIMEOUT=30 bash "$CL" start ) >/dev/null 2>&1 &
 ip=$!
@@ -612,7 +612,7 @@ check "a Codex tab refuses a Claude-only mode" "1" \
 crash_start() { # <VAR=value...>: a start in its own process group, killed by the fixture
   rm -f "$FIX/pgid"
   set -m
-  ( cd "$FIX" && exec env -i HOME="$HOME" CODEX_HOME="$CODEX_HOME" PATH="$FIX/bin:/usr/bin:/bin" TMUX_TMPDIR="$TMUX_TMPDIR" \
+  ( cd "$FIX" && exec env -i HOME="$HOME" CODEX_HOME="$CODEX_HOME" PATH="$FIX/bin:/usr/bin:/bin" TMUX_TMPDIR="$TMUX_TMPDIR" CL_START_CHECK=2 \
       FAKE_CALLS="$FIX/calls" FAKE_STUB_PIDS="$FIX/stub.pids" FAKE_CRASH_PGID_FILE="$FIX/pgid" CL_COORD_REARM="$FIX/rearm.sh" CL_HANDOFF_BUDGET=1 \
       CL_CODEX_RPC_TIMEOUT=5 "$@" bash "$CL" start ) >"$FIX/crash.out" 2>&1 &
   local cp=$!

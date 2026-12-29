@@ -116,11 +116,14 @@ BASEPATH="$FIX/bin:/usr/bin:/bin"
 # look hung rather than failing. One second is enough to prove the request was
 # made and gave up; rotation itself is covered in test-handoff.sh.
 export CL_HANDOFF_BUDGET=1
-cl() { ( cd "$FIX" && env -i HOME="$HOME" CODEX_HOME="$CODEX_HOME" PATH="$BASEPATH" \
+# The stand-ins here are not real codex images, so cl start can never confirm
+# one is up; what that costs is covered in test-start-verify.sh.
+export CL_START_CHECK=2
+cl() { ( cd "$FIX" && env -i HOME="$HOME" CODEX_HOME="$CODEX_HOME" CL_START_CHECK="$CL_START_CHECK" PATH="$BASEPATH" \
          CL_HANDOFF_BUDGET=1 bash "$CL" "$@" ) ; }
 # Opening real tabs happens only when the shell is iTerm-hosted; elsewhere cl
 # prints the commands instead. Both paths carry the agent, so both are checked.
-cl_iterm() { ( cd "$FIX" && env -i HOME="$HOME" CODEX_HOME="$CODEX_HOME" PATH="$BASEPATH" \
+cl_iterm() { ( cd "$FIX" && env -i HOME="$HOME" CODEX_HOME="$CODEX_HOME" CL_START_CHECK="$CL_START_CHECK" PATH="$BASEPATH" \
                CL_HANDOFF_BUDGET=1 TERM_PROGRAM=iTerm.app bash "$CL" "$@" ) ; }
 
 # A real process to stand in for a running agent, and the registry record cl
@@ -331,7 +334,7 @@ esac
 exit 0
 TMUXEOF
 chmod +x "$FIX/tmuxbin/tmux"
-cl_tmux() { ( cd "$FIX" && env -i HOME="$HOME" CODEX_HOME="$CODEX_HOME" CL_HANDOFF_BUDGET=1 \
+cl_tmux() { ( cd "$FIX" && env -i HOME="$HOME" CODEX_HOME="$CODEX_HOME" CL_START_CHECK="$CL_START_CHECK" CL_HANDOFF_BUDGET=1 \
               PATH="$FIX/tmuxbin:$BASEPATH" bash "$CL" "$@" ) ; }
 rm -f "$FIX/tmux.calls" "$FIX/stamped"
 out=$(cl_tmux stop --keep-tabs 2>&1)
@@ -582,7 +585,7 @@ case "$1" in has-session) exit 1 ;; new-session) exit 1 ;; esac
 exit 0
 TMUXF
 chmod +x "$FIX/failbin/tmux"
-( cd "$FIX" && env -i HOME="$HOME" CODEX_HOME="$CODEX_HOME" PATH="$FIX/failbin:$BASEPATH" \
+( cd "$FIX" && env -i HOME="$HOME" CODEX_HOME="$CODEX_HOME" CL_START_CHECK="$CL_START_CHECK" PATH="$FIX/failbin:$BASEPATH" \
     CL_TMUX=1 bash "$CL" start >/dev/null 2>&1 )
 check "a row whose create failed is kept" "WillFail" \
   "$(jq -r '.[].name' "$STATE" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
@@ -604,7 +607,7 @@ sleep 0.5
 register Precious codex "$KEEPALIVE" "$SID_MINE"
 printf '[{"name":"Precious","sid":"%s","cwd":"%s","agent":"codex"}]\n' "$SID_MINE" "$FIX/work" > "$STATE"
 before="$(cat "$STATE")"
-out=$( cd "$FIX" && env -i HOME="$HOME" CODEX_HOME="$CODEX_HOME" PATH="$FIX/badjq:$BASEPATH" \
+out=$( cd "$FIX" && env -i HOME="$HOME" CODEX_HOME="$CODEX_HOME" CL_START_CHECK="$CL_START_CHECK" PATH="$FIX/badjq:$BASEPATH" \
        bash "$CL" start 2>&1 )
 check "the restart list survives a filter failure" "same" \
   "$([ -f "$STATE" ] && [ "$before" = "$(cat "$STATE")" ] && echo same || echo LOST)"

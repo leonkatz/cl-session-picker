@@ -51,6 +51,13 @@ check "…and its row is consumed" "" "$(kept)"
 check "premise: the stand-in did register on its id" "1" \
   "$(grep -l '"sid-up"' "$REG"/*.json 2>/dev/null | grep -c .)"
 
+echo "a CL_START_CHECK that is not a whole number falls back to the default"
+reset; autoreg
+rows "$(row Odd sid-odd)" > "$STATEDIR/state.json"
+out=$(CHECK=2.5 start_run)
+not_contains "no arithmetic error" "$out" "syntax error"
+check "…and the launch is still checked and let go" "" "$(kept)"
+
 echo "an agent never seen up keeps its row, and nothing is killed"
 reset
 rows "$(row Quiet sid-quiet)" > "$STATEDIR/state.json"
@@ -96,15 +103,60 @@ contains "it is prepared as a new session" "$out" "prepared Fresh as a new sessi
 not_contains "…with no warning" "$out" "could not confirm"
 check "…and its row is consumed" "" "$(kept)"
 
-echo "several launches share one wait, and only the unconfirmed row stays"
+echo "several launches share one wait, and only the unconfirmed rows stay"
 reset; autoreg
-# C3's id is one the registry lookup refuses (sid_shape_ok), so although its
-# stand-in registers, it is never seen up.
-rows "$(row A1 sid-a1)" "$(row B2 sid-b2)" "$(row C3 'sid_c3')" > "$STATEDIR/state.json"
-t0=$(date +%s); out=$(CHECK=3 start_run); el=$(( $(date +%s) - t0 ))
-check "only the unconfirmed one is kept" "C3" "$(kept)"
-check "…one warning, for it" "1" "$(printf '%s\n' "$out" | grep -c 'could not confirm')"
-check "…and the wait was shared, not one per session (${el}s)" "1" "$([ "$el" -le 7 ] && echo 1 || echo 0)"
+# B2 and C3 run the same stand-in, but with nowhere to register, as a claude
+# still on its way up would be: seen in tmux, never in the registry.
+mkdir -p "$FIX/noreg"
+printf '#!/bin/sh\ncase " $* " in *" sid-b2 "*|*" sid-c3 "*) CL_CLAUDE_SESSIONS_DIR="%s/nowhere" exec "%s" "$@" ;; esac\nexec "%s" "$@"\n' \
+  "$FIX" "$FIX/bin/claude" "$FIX/bin/claude" > "$FIX/noreg/claude"; chmod +x "$FIX/noreg/claude"
+rows "$(row A1 sid-a1)" "$(row B2 sid-b2)" "$(row C3 sid-c3)" > "$STATEDIR/state.json"
+t0=$(date +%s); out=$(CHECK=3 start_run PATH="$FIX/noreg:$BASEPATH"); el=$(( $(date +%s) - t0 ))
+check "only the unconfirmed ones are kept" "B2 C3" "$(kept)"
+check "…one warning each" "2" "$(printf '%s\n' "$out" | grep -c 'could not confirm')"
+check "premise: A1 did register, B2 and C3 did not" "1 0 0" \
+  "$(for s in sid-a1 sid-b2 sid-c3; do grep -l "\"$s\"" "$REG"/*.json 2>/dev/null | grep -c .; done | tr '\n' ' ' | sed 's/ $//')"
+check "…and the wait was shared, not one per session (${el}s)" "1" "$([ "$el" -le 9 ] && echo 1 || echo 0)"
+
+echo "the cap is wall-clock time, however slow each look is"
+# Each look lists the session's panes; here every listing takes half a second,
+# so four unconfirmed launches cost two seconds a pass. A cap counted in
+# sleeps would make CL_START_CHECK=1 about five passes, twenty listings.
+reset
+REAL_TMUX=$(command -v tmux)
+mkdir -p "$FIX/slow"
+printf '#!/bin/sh\ncase "$1" in list-panes) echo x >> "%s/slow.log"; sleep 0.5 ;; esac\nexec "%s" "$@"\n' \
+  "$FIX" "$REAL_TMUX" > "$FIX/slow/tmux"; chmod +x "$FIX/slow/tmux"
+: > "$FIX/slow.log"
+rows "$(row S1 sid-s1)" "$(row S2 sid-s2)" "$(row S3 sid-s3)" "$(row S4 sid-s4)" > "$STATEDIR/state.json"
+out=$(CHECK=1 start_run PATH="$FIX/slow:$BASEPATH")
+looks=$(grep -c . "$FIX/slow.log")
+check "all four are kept" "S1 S2 S3 S4" "$(kept)"
+check "…each looked at once, and no more passes past the cap (${looks} looks)" "1" \
+  "$([ "$looks" -ge 4 ] && [ "$looks" -le 8 ] && echo 1 || echo 0)"
+
+echo "a rotation whose replacement is seen up spends its handoff"
+reset; autoreg
+rm -rf "$FIX/store"; mkdir -p "$FIX/store"
+printf 'work in flight\n<!-- cl:clho:1:1:1:1 -->\n' > "$FIX/store/Rot.md"
+rows "$(row Rot sid-rot)" > "$STATEDIR/state.json"
+out=$(start_run CL_HANDOFF_VERIFY=0)
+contains "it rotates" "$out" "prepared Rot fresh from its handoff"
+contains "…the handoff is consumed" "$out" 'consumed handoff for "Rot"'
+check "…and is no longer active" "0" "$([ -e "$FIX/store/Rot.md" ] && echo 1 || echo 0)"
+check "…and the row is let go" "" "$(kept)"
+
+echo "a rotation whose replacement exits at once puts its handoff back"
+reset; autoreg
+rm -rf "$FIX/store"; mkdir -p "$FIX/store"
+printf 'work in flight\n<!-- cl:clho:1:1:1:1 -->\n' > "$FIX/store/RotGone.md"
+rows "$(row RotGone sid-rotgone)" > "$STATEDIR/state.json"
+out=$(start_run CL_HANDOFF_VERIFY=0 PATH="$FIX/bin2:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin")
+contains "it says the agent exited" "$out" "RotGone exited right after it was launched"
+contains "…the handoff is put back" "$out" 'put the handoff for "RotGone" back'
+not_contains "…and is not reported consumed" "$out" 'consumed handoff for "RotGone"'
+check "…so the next start can rotate on it again" "1" "$([ -f "$FIX/store/RotGone.md" ] && echo 1 || echo 0)"
+check "…and the row is kept" "RotGone" "$(kept)"
 
 echo "a Codex resume is seen up by its resume process in the pane"
 # The compiled sleeper, named codex: its real image ends in /codex and its argv
