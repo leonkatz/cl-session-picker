@@ -670,7 +670,9 @@ check "…and the row says handoff" "handoff" "$(row_field Req mode)"
 
 # ── cl start ────────────────────────────────────────────────────────────────
 # A stand-in claude that records its argv. FAIL_ON_PROMPT makes it refuse a
-# first prompt — the failure the post-launch has-session poll exists for.
+# first prompt — the failure the post-launch has-session poll exists for. It
+# registers itself as Claude Code does, on its --resume id (or a new one), so
+# cl start sees it up; exec keeps the pid and start time it registered with.
 FAKE="$FIX/fakebin"; mkdir -p "$FAKE"
 cat > "$FAKE/claude" <<'SHEOF'
 #!/bin/sh
@@ -679,6 +681,11 @@ printf -- '--\n' >> "${CL_AGENT_REC:-/dev/null}"
 if [ -n "${FAIL_ON_PROMPT:-}" ]; then
   for a in "$@"; do case "$a" in *"Carry on"*) exit 1 ;; esac; done
 fi
+sid="fresh-$$"; prev=""
+for a in "$@"; do [ "$prev" = "--resume" ] && sid="$a"; prev="$a"; done
+reg="$HOME/.claude/sessions"; mkdir -p "$reg"
+st=$(TZ=UTC ps -p $$ -o lstart= | tr -s ' ' | sed 's/^ //; s/ $//')
+printf '{"pid":%s,"sessionId":"%s","procStart":"%s"}\n' "$$" "$sid" "$st" > "$reg/$$.json"
 exec sleep 60
 SHEOF
 chmod +x "$FAKE/claude"

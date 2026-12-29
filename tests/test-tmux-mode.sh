@@ -245,10 +245,10 @@ hasnt "…and gets no tab (that would be a 2nd agent on one transcript)" "$tabs"
 has   "…while the other session does get its tab" "$tabs" 'cl \"Solo Two\"'
 # The run above delegates each launch to a tab and so cannot confirm any of
 # them; its rows stay. With CL_TMUX=1 the launch is `tmux new-session -d` in
-# THIS shell, which answers directly — so a confirmed launch consumes its row,
-# and the snapshot is cleared once nothing is left to account for. Both halves
-# of that rule matter: consuming an unconfirmed row loses the session, and
-# keeping a confirmed one makes the restart list grow without bound.
+# THIS shell, which can then look for the agent. The tmux here is a recorder
+# that runs nothing, so the agent is never seen up and the row stays: an
+# accepted new-session is not a started agent. The other half, a launch seen
+# up consuming its row, needs real panes; see test-start-verify.sh.
 cat > "$HOME/.config/claude-session/state.json" <<JSON
 [{"name":"Confirmed","sid":"$SID2","cwd":"$FIX/work","agent":"claude"}]
 JSON
@@ -260,8 +260,9 @@ rm -f "$FIX/argv.tmux"
 printf '{"claude": {"Confirmed": "restart-path-model"}}\n' \
   > "$HOME/.config/claude-session/models.json"
 env -i HOME="$HOME" PATH="$PATHF" TERM_PROGRAM=iTerm.app CL_TMUX=1 bash "$CL" start >/dev/null 2>&1
-check "a launch this shell confirmed consumes its row" "0" \
-  "$([ -f "$HOME/.config/claude-session/state.json" ] && echo 1 || echo 0)"
+check "a launch whose agent is never seen up keeps its row" "Confirmed" \
+  "$(jq -r '.[]?.name' "$HOME/.config/claude-session/state.json" 2>/dev/null)"
+rm -f "$HOME/.config/claude-session/state.json"
 has   "…and start applies the remembered model" "$(cat "$FIX/argv.tmux")" '--model restart-path-model'
 rm -f "$HOME/.config/claude-session/models.json"
 tcmd=$(cat "$FIX/argv.tmux" 2>/dev/null)
