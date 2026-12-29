@@ -3534,6 +3534,33 @@ tmux_claude_binding() {
   printf 'unbound\n'
 }
 
+# launch_verified <tmux-session> <agent> <sid|-> : is the agent `cl start` just
+# launched there up, on <sid>? With "-", any registered Claude session will do:
+# a fresh launch, rotated or not, picks its own id.
+#
+# A pane that exists says only that tmux ran a command, and a pane whose
+# command exits takes the session with it, so has-session alone could not tell
+# a resumed agent from a wrapper that printed an error and waited, or from a
+# claude still on its way up. Claude Code's registry names the session a
+# process runs, proven by start time; under one of this session's panes, that
+# is the agent on this transcript. For Codex, its `resume <id>` process there.
+launch_verified() {
+  local t="$1" agent="$2" sid="$3" panes pid
+  tmux has-session -t "=$t" 2>/dev/null || return 1
+  if [ "$agent" = codex ]; then
+    _codex_pane_runs "$t" "$sid"; return $?
+  fi
+  panes=" $(tmux list-panes -s -t "=$t" -F '#{pane_pid}' 2>/dev/null | tr '\n' ' ')"
+  if [ "$sid" = "-" ]; then
+    for pid in $(claude_registry_other_pids ""); do
+      pid_under_panes "$pid" "$panes" && return 0
+    done
+    return 1
+  fi
+  pid=$(claude_registry_pid "$sid")
+  [ -n "$pid" ] && pid_under_panes "$pid" "$panes"
+}
+
 # agent_live <agent> <sid> <name>: is something already working this session?
 #
 # Used by `cl start` only, where the bias is deliberately the opposite of the
@@ -6652,6 +6679,8 @@ do_start() {
   # reconstructed from the name later. (It also means STATE is read once.)
   local name sid cwd agent ronly rmode rbid t i=0 claim cmd rsid_env kept="" cfresh ccompact cxfresh cxclaim cxrc osid nsid
   local -a tab_cmds=() _cr_t=() _cr_name=() _cr_sid=() _cr_cwd=()
+  # Every agent launched into tmux here, to be seen up before its row is let go.
+  local -a _vf_t=() _vf_name=() _vf_agent=() _vf_sid=() _vf_claim=()
   while IFS=$'\t' read -r name sid cwd agent ronly rmode rbid; do
     agent="${agent:-claude}"
     t=$(tmux_name "$name" "$agent")
@@ -6805,8 +6834,17 @@ do_start() {
       # a Codex session only on this proof, and an unstamped one it created
       # itself would be left running forever.
       tmux_claim "$t" "$agent" "$sid"
+      if [ "$cxfresh" != "1" ]; then
+        _vf_t+=("$t"); _vf_name+=("$name"); _vf_agent+=("$agent")
+        if [ -n "$claim" ] || [ "$cfresh" = "1" ]; then _vf_sid+=("-"); else _vf_sid+=("$sid"); fi
+        _vf_claim+=("${claim:--}")
+      fi
       if [ -n "$claim" ]; then
         record_fresh_history "$name" "$sid" "$cwd"
+        # Spent as soon as the launch is accepted, and never put back after
+        # it: the replacement was told to read this exact path, and nothing
+        # seen later, not even its tmux session going away, proves that it is
+        # not running somewhere and about to.
         commit_claim "$root" "$name" "$claim" "rotating on start"
         printf '↻ prepared %s fresh from its handoff  (%s)\n' "$name" "$cwd"
       elif [ "$cfresh" = "1" ]; then
@@ -6873,6 +6911,63 @@ do_start() {
         printf '✗ could not prepare %s — leaving it in the restart list\n' "${_cr_name[$_j]}" >&2
         kept="${kept}claude"$'\t'"${_cr_name[$_j]}"$'\n'
       fi
+    done
+  fi
+
+  # ── IS EACH LAUNCHED AGENT UP ON ITS SESSION? ─────────────────────────────
+  # Polled together until every one is seen, or until CL_START_CHECK seconds of
+  # wall-clock time have passed. A soft limit: every launch gets one look
+  # whatever the time, and a look under way is not cut short. The deadline is
+  # checked before each probe, not counted in sleeps: a probe reads tmux, ps
+  # and the registry, so in a big batch the probes themselves are most of the
+  # time spent. The cap is generous because a batch is slow: Claude Code writes
+  # its registry entry at startup, but in a 13-session start (2026-11-23) the
+  # entries landed 20-36s after their processes began. A healthy single start
+  # is seen in seconds, so the cap costs nothing there. One that is not seen
+  # keeps its row: like any live session, the next start leaves it alone while
+  # it runs and relaunches it once it is gone. Nothing is killed: slow is not
+  # broken.
+  if [ "${#_vf_t[@]}" -gt 0 ]; then
+    local _k _left _vdeadline _vpass=0
+    local -a _vf_ok=()
+    case "${CL_START_CHECK:-}" in ''|*[!0-9]*) CL_START_CHECK=90 ;; esac
+    # Whole seconds, so ">" below: the wait is never shorter than asked.
+    _vdeadline=$(( $(date +%s) + CL_START_CHECK ))
+    while :; do
+      _left=0
+      for (( _k=0; _k<${#_vf_t[@]}; _k++ )); do
+        # 1 = seen up; 2 = its tmux session is gone, which no wait will undo.
+        [ "${_vf_ok[$_k]:-0}" = "0" ] || continue
+        # Every launch gets one look, however short the cap; after that, none
+        # past the deadline.
+        if [ "$_vpass" -gt 0 ] && [ "$(date +%s)" -gt "$_vdeadline" ]; then _left=1; break; fi
+        if launch_verified "${_vf_t[$_k]}" "${_vf_agent[$_k]}" "${_vf_sid[$_k]}"; then
+          _vf_ok[$_k]=1
+        elif ! tmux has-session -t "=${_vf_t[$_k]}" 2>/dev/null; then
+          _vf_ok[$_k]=2
+        else
+          _left=1
+        fi
+      done
+      _vpass=1
+      [ "$_left" = "0" ] && break
+      [ "$(date +%s)" -gt "$_vdeadline" ] && break
+      sleep 0.25
+    done
+    for (( _k=0; _k<${#_vf_t[@]}; _k++ )); do
+      [ "${_vf_ok[$_k]:-0}" = "1" ] && continue
+      # Already kept (a compact-resume whose plain fallback failed): said once.
+      case $'\n'"$kept" in *$'\n'"${_vf_agent[$_k]}"$'\t'"${_vf_name[$_k]}"$'\n'*) continue ;; esac
+      if [ "${_vf_ok[$_k]:-0}" = "0" ]; then
+        printf '⚠ %s: could not confirm %s is up on %s within %ss — kept in the restart list for the next cl start\n' \
+          "${_vf_name[$_k]}" "${_vf_agent[$_k]}" \
+          "$( [ "${_vf_sid[$_k]}" = "-" ] && echo 'a new session' || echo "session ${_vf_sid[$_k]}")" \
+          "$CL_START_CHECK" >&2
+      else
+        printf '✗ %s: its tmux session closed right after launch — kept in the restart list\n' "${_vf_name[$_k]}" >&2
+      fi
+      [ "${_vf_claim[$_k]}" = "-" ] || printf '  (once it is gone, the next cl start resumes its previous session whole; the handoff stays at %s)\n' "${_vf_claim[$_k]}" >&2
+      kept="${kept}${_vf_agent[$_k]}"$'\t'"${_vf_name[$_k]}"$'\n'
     done
   fi
 
