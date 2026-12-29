@@ -459,39 +459,43 @@ reset
 
 echo "retire_session skips its prompt only on the idle-proven argument"
 # The plumbing, on retire_session itself: the busy check is stubbed to say
-# "mid-task" and the prompt's answer is "no". Only the argument may skip it.
+# "mid-task". Only the argument may skip the prompt.
+# The prompt reads /dev/tty. Without a terminal that open fails before `read`
+# runs at all, so a stubbed answer would never be given and every case would be
+# an unanswered prompt. The extracted copy reads $RS_TTY instead: a file with
+# the answer in it, or a path that does not exist, for no terminal.
 LIB="$FIX/retire.sh"
-awk '/^retire_session\(\) \{/{f=1} f{print} f && /^}$/{exit}' "$CL" > "$LIB"
-grep -q '^retire_session()' "$LIB" || setup_failed "could not extract retire_session"
-rs() { # <idle-proven> -> the retire_session status
+awk '/^retire_session\(\) \{/{f=1} f{print} f && /^}$/{exit}' "$CL" > "$LIB.orig"
+grep -q '^retire_session()' "$LIB.orig" || setup_failed "could not extract retire_session"
+sed 's|</dev/tty|<"$RS_TTY"|' "$LIB.orig" > "$LIB"
+[ "$(grep -c '<"$RS_TTY"' "$LIB")" -gt 0 ] && ! grep -q '</dev/tty' "$LIB" \
+  || setup_failed "could not point retire_session's prompts at an answer file"
+printf 'n\n' > "$FIX/answer-n"; printf 'y\n' > "$FIX/answer-y"; printf '\n' > "$FIX/answer-enter"
+rs_run() { # <idle-proven> -> retire_session, its killed tmux targets in rs.killed
+  : > "$FIX/rs.killed"
   ( . "$LIB"
+    RS_TTY="$FIX/answer-${RS_ANS:-n}"
     agent_hint() { printf claude; }
-    tmux() { case "$1" in has-session) return 0 ;; kill-session) return 0 ;; esac; return 1; }
+    tmux() { case "$1" in has-session) return 0 ;; kill-session) printf '%s\n' "$3" >> "$FIX/rs.killed"; return 0 ;; esac; return 1; }
     session_busy() { return 0; }
     close_iterm_tab() { :; }
     tmux_claude_binding() { printf '%s\n' "${RS_BIND:-bound}"; }
     _rs_recheck() { :; }
-    # The prompt reads /dev/tty, which a harness cannot feed; a function named
-    # `read` answers "no" in its place (it sets the caller's local `ans`).
-    read() { ans=n; return 0; }
-    retire_session N sid N 0 claude "$1" 2>/dev/null
-    echo $? )
+    retire_session N sid N 0 claude "$1" )
 }
-rs_err() { # <idle-proven> -> what retire_session says (its prompt included)
-  ( . "$LIB"
-    agent_hint() { printf claude; }
-    tmux() { case "$1" in has-session) return 0 ;; kill-session) return 0 ;; esac; return 1; }
-    session_busy() { return 0; }
-    close_iterm_tab() { :; }
-    tmux_claude_binding() { printf '%s\n' "${RS_BIND:-bound}"; }
-    _rs_recheck() { :; }
-    read() { ans=n; return 0; }
-    retire_session N sid N 0 claude "$1" 2>&1 >/dev/null )
-}
+rs() { rs_run "$1" >/dev/null 2>&1; echo $?; }       # -> the status
+rs_err() { rs_run "$1" 2>&1 >/dev/null; }             # -> what it says, prompt included
+rs_killed() { rs_run "$1" >/dev/null 2>&1; cat "$FIX/rs.killed"; }   # -> what it killed
 check "without proof of rest, a busy-looking session is asked about (and kept)" "1" "$(rs 0)"
+check "…answered no, nothing is killed" "" "$(rs_killed 0)"
+check "…just Enter is a no" "1" "$(RS_ANS=enter rs 0)"
+check "…with no terminal to answer from, it is a no" "1" "$(RS_ANS=missing rs 0)"
+check "…and answered yes, it is stopped" "0 =N" "$(RS_ANS=y rs 0) $(RS_ANS=y rs_killed 0)"
 check "with it, the prompt is skipped and the session stopped" "0" "$(rs 1)"
 check "an unbound session is asked about even with the proof (and kept)" "1" "$(RS_BIND=unbound rs 1)"
+check "…and stopped once answered yes" "0" "$(RS_BIND=unbound RS_ANS=y rs 1)"
 check "a foreign-stamped one is not cl's to stop, whatever the proof" "4" "$(RS_BIND=foreign:codex rs 1)"
+check "…nor whatever the answer" "4 " "$(RS_BIND=foreign:codex RS_ANS=y rs 1) $(RS_BIND=foreign:codex RS_ANS=y rs_killed 1)"
 check "one another Claude shares is asked about even with the proof (and kept)" "1" "$(RS_BIND=shared:4242 rs 1)"
 contains "…naming the other session's pid" "$(RS_BIND=shared:4242 rs_err 1)" "also runs another Claude session (pid 4242)"
 
