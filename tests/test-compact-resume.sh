@@ -337,7 +337,7 @@ check "the saved row carries the mode, by name and agent" "compact-resume" "$(ro
 check "…and the uuid of the boundary that confirmed it" \
   "$(grep '"compact_boundary"' "$PROJ/sid-ca.jsonl" | tail -1 | jq -r .uuid)" "$(row_field CompA compact_boundary)"
 check "…and it is resume-only, so no stale handoff can rotate it" "true" "$(row_field CompA resume_only)"
-check "the log takes the V2 header" "post_tokens" "$(head -1 "$STATEDIR/rotation-log.tsv" | awk -F'\t' '{print $NF}')"
+check "the log takes the current header" "sids" "$(head -1 "$STATEDIR/rotation-log.tsv" | awk -F'\t' '{print $NF}')"
 check "…records the mode asked" "compact-resume" "$(log_field mode)"
 check "…the path each session took" "compact-resume,compact-resume,compact-resume" "$(log_field paths)"
 check "…why" "ok,ok,ok" "$(log_field reasons)"
@@ -568,6 +568,7 @@ contains "it is asked about, though nothing about it looks busy" "$autopost" '"A
 check "…declined unattended, so it is left running" "1" "$(rtmux list-sessions 2>/dev/null | grep -c '^AutoPost')"
 check "…and the stop exits non-zero" "1" "$(cat "$FIX/autopost.out.rc")"
 check "…and the log counts it as kept" "1" "$(log_field kept)"
+not_contains "…and it is not said to be running for want of a handoff" "$autopost" "for want of a handoff"
 
 # ── the token in the wrong place ────────────────────────────────────────────
 echo "the token inside a tool_result is not the end of the turn"
@@ -582,6 +583,7 @@ contains "no reply in time is reported" "$toolres" 'no cl-done reply from "ToolR
 contains "…and it falls back to a handoff" "$toolres" 'asking it for a handoff instead'
 contains "…which the session then writes" "$toolres" 'handoff written for "ToolRes"'
 check "the stop records the handoff path, with why" "handoff no-token+ok" "$(log_field paths) $(log_field reasons)"
+check "…and the mode it was asked for, which the fallback did not change" "compact-resume" "$(log_field modes)"
 
 echo "…nor is a token followed by a tool call"
 reset
