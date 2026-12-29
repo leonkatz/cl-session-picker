@@ -80,7 +80,7 @@ t0=$(date +%s)
 out=$(env -i HOME="$HOME" PATH="$FIX/bin2:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin" TMUX_TMPDIR="$TMUX_TMPDIR" \
   CL_TMUX=1 CL_HANDOFF_DIR="$FIX/store" CL_START_CHECK=10 bash "$CL" start 2>&1 </dev/null)
 el=$(( $(date +%s) - t0 ))
-contains "it says the agent exited" "$out" "Gone exited right after it was launched"
+contains "it says the tmux session closed" "$out" "Gone: its tmux session closed right after launch"
 check "…its row is kept" "Gone" "$(kept)"
 check "…and the start did not wait out CL_START_CHECK (${el}s)" "1" "$([ "$el" -lt 8 ] && echo 1 || echo 0)"
 
@@ -146,17 +146,47 @@ contains "…the handoff is consumed" "$out" 'consumed handoff for "Rot"'
 check "…and is no longer active" "0" "$([ -e "$FIX/store/Rot.md" ] && echo 1 || echo 0)"
 check "…and the row is let go" "" "$(kept)"
 
-echo "a rotation whose replacement exits at once puts its handoff back"
+echo "a rotation whose tmux session closes keeps its handoff filed, and its row"
+# A closed tmux session is not a dead agent: this launcher starts the stand-in
+# detached and exits, so the replacement is alive, told to read the filed path.
+command -v python3 >/dev/null 2>&1 || setup_failed "python3 starts the detached agent"
 reset; autoreg
-rm -rf "$FIX/store"; mkdir -p "$FIX/store"
+rm -rf "$FIX/store"; mkdir -p "$FIX/store" "$FIX/detach"
 printf 'work in flight\n<!-- cl:clho:1:1:1:1 -->\n' > "$FIX/store/RotGone.md"
+cat > "$FIX/detach/claude" <<DETACH
+#!/usr/bin/env python3
+import subprocess, sys
+null = subprocess.DEVNULL
+p = subprocess.Popen(["$FIX/bin/claude"] + sys.argv[1:], start_new_session=True, stdin=null, stdout=null, stderr=null)
+open("$FIX/detached.pid", "w").write(str(p.pid))
+DETACH
+chmod +x "$FIX/detach/claude"
 rows "$(row RotGone sid-rotgone)" > "$STATEDIR/state.json"
-out=$(start_run CL_HANDOFF_VERIFY=0 PATH="$FIX/bin2:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin")
-contains "it says the agent exited" "$out" "RotGone exited right after it was launched"
-contains "…the handoff is put back" "$out" 'put the handoff for "RotGone" back'
-not_contains "…and is not reported consumed" "$out" 'consumed handoff for "RotGone"'
-check "…so the next start can rotate on it again" "1" "$([ -f "$FIX/store/RotGone.md" ] && echo 1 || echo 0)"
+out=$(start_run CL_HANDOFF_VERIFY=0 PATH="$FIX/detach:$BASEPATH")
+STRAY=$(cat "$FIX/detached.pid" 2>/dev/null)
+filed=$(ls "$FIX/store/consumed/"* 2>/dev/null | head -1)
+check "premise: the replacement is alive outside tmux" "alive gone" \
+  "$(kill -0 "${STRAY:-x}" 2>/dev/null && echo alive || echo dead) $(rtmux has-session -t "=RotGone" 2>/dev/null && echo there || echo gone)"
+check "premise: it was told to read the filed handoff" "1" \
+  "$([ -n "$filed" ] && ps -ww -p "${STRAY:-0}" -o args= 2>/dev/null | grep -cF "$filed")"
+contains "it says the tmux session closed" "$out" "RotGone: its tmux session closed right after launch"
+check "…the filed handoff is still there to read" "1" "$([ -n "$filed" ] && [ -f "$filed" ] && echo 1 || echo 0)"
+contains "…and its path is reported" "$out" "the handoff stays at"
+check "…it is not made available to a second rotation" "0" "$([ -e "$FIX/store/RotGone.md" ] && echo 1 || echo 0)"
 check "…and the row is kept" "RotGone" "$(kept)"
+kill "$STRAY" 2>/dev/null; STRAY=""
+
+echo "a rotation still running but never seen up spends its handoff and keeps its row"
+reset
+rm -rf "$FIX/store"; mkdir -p "$FIX/store"
+printf 'work in flight\n<!-- cl:clho:1:1:1:1 -->\n' > "$FIX/store/RotSlow.md"
+rows "$(row RotSlow sid-rotslow)" > "$STATEDIR/state.json"
+out=$(CHECK=1 start_run CL_HANDOFF_VERIFY=0)
+contains "it is not confirmed" "$out" "RotSlow: could not confirm claude is up on a new session"
+check "…its handoff is filed, not active" "0 1" \
+  "$([ -e "$FIX/store/RotSlow.md" ] && echo 1 || echo 0) $(ls "$FIX/store/consumed" 2>/dev/null | grep -c .)"
+check "…its row is kept" "RotSlow" "$(kept)"
+check "…and it is left running" "0" "$(rtmux has-session -t "=RotSlow" 2>/dev/null; echo $?)"
 
 echo "a Codex resume is seen up by its resume process in the pane"
 # The compiled sleeper, named codex: its real image ends in /codex and its argv

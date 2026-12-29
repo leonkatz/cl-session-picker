@@ -6837,11 +6837,15 @@ do_start() {
       if [ "$cxfresh" != "1" ]; then
         _vf_t+=("$t"); _vf_name+=("$name"); _vf_agent+=("$agent")
         if [ -n "$claim" ] || [ "$cfresh" = "1" ]; then _vf_sid+=("-"); else _vf_sid+=("$sid"); fi
-        # Settled once the check below knows whether the replacement stayed.
         _vf_claim+=("${claim:--}")
       fi
       if [ -n "$claim" ]; then
         record_fresh_history "$name" "$sid" "$cwd"
+        # Spent as soon as the launch is accepted, and never put back after
+        # it: the replacement was told to read this exact path, and nothing
+        # seen later, not even its tmux session going away, proves that it is
+        # not running somewhere and about to.
+        commit_claim "$root" "$name" "$claim" "rotating on start"
         printf '↻ prepared %s fresh from its handoff  (%s)\n' "$name" "$cwd"
       elif [ "$cfresh" = "1" ]; then
         record_fresh_history "$name" "$sid" "$cwd"
@@ -6911,16 +6915,18 @@ do_start() {
   fi
 
   # ── IS EACH LAUNCHED AGENT UP ON ITS SESSION? ─────────────────────────────
-  # Polled together until every one is seen, or until CL_START_CHECK seconds
-  # of wall-clock time have passed. The deadline is checked before each probe,
-  # not counted in sleeps: a probe reads tmux, ps and the registry, so in a
-  # big batch the probes themselves are most of the time spent. The cap is
-  # generous because a batch is slow: Claude Code writes its registry entry
-  # at startup, but in a 13-session start (2026-11-23) the entries landed
-  # 20-36s after their processes began. A healthy single start is seen in
-  # seconds, so the cap costs nothing there. One that is not seen keeps its
-  # row: like any live session, the next start leaves it alone while it runs
-  # and relaunches it once it is gone. Nothing is killed: slow is not broken.
+  # Polled together until every one is seen, or until CL_START_CHECK seconds of
+  # wall-clock time have passed. A soft limit: every launch gets one look
+  # whatever the time, and a look under way is not cut short. The deadline is
+  # checked before each probe, not counted in sleeps: a probe reads tmux, ps
+  # and the registry, so in a big batch the probes themselves are most of the
+  # time spent. The cap is generous because a batch is slow: Claude Code writes
+  # its registry entry at startup, but in a 13-session start (2026-11-23) the
+  # entries landed 20-36s after their processes began. A healthy single start
+  # is seen in seconds, so the cap costs nothing there. One that is not seen
+  # keeps its row: like any live session, the next start leaves it alone while
+  # it runs and relaunches it once it is gone. Nothing is killed: slow is not
+  # broken.
   if [ "${#_vf_t[@]}" -gt 0 ]; then
     local _k _left _vdeadline _vpass=0
     local -a _vf_ok=()
@@ -6949,15 +6955,6 @@ do_start() {
       sleep 0.25
     done
     for (( _k=0; _k<${#_vf_t[@]}; _k++ )); do
-      # A rotation's handoff is spent unless its replacement is known gone:
-      # one still coming up, seen or not, is running on it.
-      if [ "${_vf_claim[$_k]}" != "-" ]; then
-        if [ "${_vf_ok[$_k]:-0}" = "2" ]; then
-          rollback_claim "$root" "${_vf_name[$_k]}" "${_vf_claim[$_k]}"
-        else
-          commit_claim "$root" "${_vf_name[$_k]}" "${_vf_claim[$_k]}" "rotating on start"
-        fi
-      fi
       [ "${_vf_ok[$_k]:-0}" = "1" ] && continue
       # Already kept (a compact-resume whose plain fallback failed): said once.
       case $'\n'"$kept" in *$'\n'"${_vf_agent[$_k]}"$'\t'"${_vf_name[$_k]}"$'\n'*) continue ;; esac
@@ -6967,8 +6964,9 @@ do_start() {
           "$( [ "${_vf_sid[$_k]}" = "-" ] && echo 'a new session' || echo "session ${_vf_sid[$_k]}")" \
           "$CL_START_CHECK" >&2
       else
-        printf '✗ %s exited right after it was launched — kept in the restart list\n' "${_vf_name[$_k]}" >&2
+        printf '✗ %s: its tmux session closed right after launch — kept in the restart list\n' "${_vf_name[$_k]}" >&2
       fi
+      [ "${_vf_claim[$_k]}" = "-" ] || printf '  (once it is gone, the next cl start resumes its previous session whole; the handoff stays at %s)\n' "${_vf_claim[$_k]}" >&2
       kept="${kept}${_vf_agent[$_k]}"$'\t'"${_vf_name[$_k]}"$'\n'
     done
   fi

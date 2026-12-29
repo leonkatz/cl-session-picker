@@ -144,13 +144,16 @@ recorded on the row. On tmux, `has-session` is polled about 5s after launch. A
 failure resumes plainly and is reported.
 
 **A launch counts only once its agent is seen up.** Every tmux launch except a
-Codex `fresh` one, which has its own check, is then checked for about
-`CL_START_CHECK` seconds of real time at most (default 90, shared by all of
-them, and over once all are seen): a Claude registry entry for the session id
-(any id, for a fresh or rotated launch) whose process runs inside the tmux
-session, or a Codex `resume <id>` process there. A launch not seen keeps its
-row in the restart list and is reported; it is never killed. If a rotated
-launch's tmux session is already gone, its handoff is put back too.
+Codex `fresh` one, which has its own check, is then checked for
+`CL_START_CHECK` seconds of real time (default 90, shared by all of them, and
+over once all are seen). The limit is soft: every launch gets one look whatever
+the time, and a look under way is not cut short. What counts as up is a Claude
+registry entry for the session id (any id, for a fresh or rotated launch) whose
+process runs inside the tmux session, or a Codex `resume <id>` process there. A
+launch not seen keeps its row in the restart list and is reported; it is never
+killed. A rotated launch's handoff stays filed under `consumed/` even if its
+tmux session has closed, because that does not prove the replacement is not
+running and reading it; the kept row then resumes the previous session whole.
 
 ### Which pane is this session
 
