@@ -6,6 +6,9 @@
 # shipped: every cl session looked unowned and the kill path refused them all.
 # Skips, and says so, where tmux is not installed.
 set -u
+# Run from inside tmux, $TMUX outranks TMUX_TMPDIR: every tmux call here,
+# kill-server included, would reach the server the suite was started in.
+unset TMUX
 cd "$(dirname "$0")/.." || exit 2
 pass=0; fail=0
 check() { if [ "$2" = "$3" ]; then pass=$((pass+1)); printf '  ok   %s\n' "$1"; else fail=$((fail+1)); printf '  FAIL %s\n       expected [%s] got [%s]\n' "$1" "$2" "$3"; fi; }

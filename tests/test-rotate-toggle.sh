@@ -17,6 +17,9 @@
 #     run of stops across two buckets — mixing the two arms of the very A/B the
 #     report exists to make readable.
 set -u
+# Run from inside tmux, $TMUX outranks TMUX_TMPDIR: every tmux call here,
+# kill-server included, would reach the server the suite was started in.
+unset TMUX
 
 CL="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/claude-session"
 [ -x "$CL" ] || { printf 'FIXTURE SETUP FAILED: %s not executable\n' "$CL" >&2; exit 2; }

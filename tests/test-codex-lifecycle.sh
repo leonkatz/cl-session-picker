@@ -17,6 +17,9 @@
 # ISOLATION: a throwaway HOME, fixture Codex storage, and real sleep processes
 # as stand-ins. Nothing signals a process this test did not create.
 set -u
+# Run from inside tmux, $TMUX outranks TMUX_TMPDIR: every tmux call here,
+# kill-server included, would reach the server the suite was started in.
+unset TMUX
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CL="$HERE/../bin/claude-session"

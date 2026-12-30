@@ -40,6 +40,9 @@
 #   * a session that is merely still WORKING is not re-asked;
 #   * nothing is killed until the wait is over.
 set -u
+# Run from inside tmux, $TMUX outranks TMUX_TMPDIR: every tmux call here,
+# kill-server included, would reach the server the suite was started in.
+unset TMUX
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CL="$HERE/../bin/claude-session"
 FIX="$(mktemp -d "${TMPDIR:-/tmp}/cl-budget.XXXXXX")"; trap 'rm -rf "$FIX"' EXIT

@@ -6,6 +6,7 @@
 # knows about a session comes from these private on-disk layouts, so this is
 # where a Claude Code / Codex CLI storage change shows up first.
 set -u
+unset TMUX   # keep off a surrounding tmux server, as every suite does
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CL="$HERE/../bin/claude-session"
