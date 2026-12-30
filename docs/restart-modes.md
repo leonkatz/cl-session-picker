@@ -9,7 +9,8 @@ Where phase 1 settles something this page leaves open:
 
 - **Log rows.** The rotation log stays one row per stop, so `rotate stats` keeps
   counting stops. The per-session facts — path taken, reason, `preTokens`,
-  `postTokens` — are four comma-list columns in the same session order.
+  `postTokens`, mode asked, session id — are six comma-list columns in the same
+  session order.
 - **"Mixed" weeks.** The row's mode is the mode *asked*; fallbacks go in the
   paths column. `on`/`off` rows read as `handoff`/`resume`. A week whose mode
   changed once is shown as `A->B`, and only interleaved modes are `mixed`.
@@ -241,9 +242,9 @@ one.
 | `--no-handoff` | **skips compaction too**: stop now, resume as-is (the fast stop) |
 | `--require-handoff` | forces `handoff` for this stop |
 
-Each stop logs one line per session: the mode asked, the path taken, why, and
-`preTokens` / `postTokens`. It goes in the rotation log under a new versioned
-header (`_ROTATION_LOG_HEADER_V2`), with a migration arm like the existing ones.
+Each stop logs, for every session, its id, the mode asked, the path taken, why,
+and `preTokens` / `postTokens`. They go in the rotation log under a versioned
+header (`_ROTATION_LOG_HEADER_V3`), with a migration arm for each older one.
 
 ### Migration: every reader of on / off / n/a (R)
 

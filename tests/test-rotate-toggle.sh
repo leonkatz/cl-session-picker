@@ -240,6 +240,13 @@ rm -f "$LOG"; cl rotate on >/dev/null; cl rotate off Alpha >/dev/null
 cl stop --keep-tabs >/dev/null 2>&1
 check "mode is mixed when sessions disagreed" "mixed" "$(awk -F'\t' 'NR==2{print $2}' "$LOG")"
 check "…and the source says so too" "mixed" "$(awk -F'\t' 'NR==2{print $3}' "$LOG")"
+# "mixed" alone cannot say who asked for what; the modes and sids lists do.
+sid_of() { jq -r --arg n "$1" '.[] | select(.name==$n and (.agent // "claude")=="claude") | .sid' "$STATE"; }
+asked_of() { awk -F'\t' -v s="$1" 'NR==2{n=split($15,m,","); split($16,d,","); for(i=1;i<=n;i++) if(d[i]==s) print m[i]}' "$LOG"; }
+check "…and the row still says which session asked for resume" "resume" "$(asked_of "$(sid_of Alpha)")"
+check "…and which for handoff, though it fell back to a resume" "handoff" "$(asked_of "$(sid_of Beta)")"
+check "…with one mode and one id per session, like the paths" "2 2 2" \
+  "$(awk -F'\t' 'NR==2{print split($11,a,","), split($15,b,","), split($16,c,",")}' "$LOG")"
 cl rotate clear Alpha >/dev/null
 
 printf 'an override is recorded even when it agrees with the default\n'
@@ -573,15 +580,24 @@ printf 'a log written before restart modes is migrated forward\n'
 V1_HEADER=$(printf 'timestamp\tmode\tsource\tsessions\thandoffs\tresume_only\tkept\tctx_total\tctx_median\tctx_all')
 printf '%s\n2026-09-21T09:00:00Z\ton\tdefault\t2\t2\t0\t0\t200000\t100000\t100000,100000\n' "$V1_HEADER" > "$LOG"
 cl stop --keep-tabs >/dev/null 2>&1
-check "the ten-column header gains the four new columns" "paths reasons pre_tokens post_tokens" \
-  "$(head -1 "$LOG" | awk -F'\t' '{print $11, $12, $13, $14}')"
+check "the ten-column header gains the six new columns" "paths reasons pre_tokens post_tokens modes sids" \
+  "$(head -1 "$LOG" | awk -F'\t' '{print $11, $12, $13, $14, $15, $16}')"
 check "…and keeps its row" "1" "$(grep -c '^2026-09-21' "$LOG")"
 check "…and still has exactly one header" "1" "$(grep -c '^timestamp' "$LOG")"
 printf '%s\n' "$V1_HEADER" > "$LOG"
 ln -s '999999999:not-a-real-start-token' "$LOG.lock" 2>/dev/null
 out=$(cl stop --keep-tabs 2>&1)
 rm -f "$LOG.lock" "$LOG"
-has "a migration that cannot complete names exactly the missing columns" "$out" "fields (paths, reasons, pre_tokens, post_tokens)"
+has "a migration that cannot complete names exactly the missing columns" "$out" "fields (paths, reasons, pre_tokens, post_tokens, modes, sids)"
+# The version before the modes and sids columns.
+V2_ROW=$(printf '2026-10-21T09:00:00Z\tcompact-resume\tdefault\t1\t0\t1\t0\t9\t9\t9\tcompact-resume\tok\t9\t2')
+printf '%s\tpaths\treasons\tpre_tokens\tpost_tokens\n%s\n' "$V1_HEADER" "$V2_ROW" > "$LOG"
+cl stop --keep-tabs >/dev/null 2>&1
+check "a fourteen-column log gains modes and sids" "16 modes sids" \
+  "$(head -1 "$LOG" | awk -F'\t' '{print NF, $15, $16}')"
+check "…its old row is untouched" "$V2_ROW" "$(sed -n 2p "$LOG")"
+check "…and the new row fills every column" "16" "$(awk -F'\t' 'NR==3{print NF}' "$LOG")"
+rm -f "$LOG"
 
 printf 'stats: a week is mixed only when its modes interleave\n'
 H2=$(printf 'timestamp\tmode\tsource\tsessions\thandoffs\tresume_only\tkept\tctx_total\tctx_median\tctx_all\tpaths\treasons\tpre_tokens\tpost_tokens')

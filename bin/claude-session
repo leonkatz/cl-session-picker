@@ -1331,12 +1331,14 @@ rotate_write() {
 }
 
 # rotation_log_append <mode> <source> <sessions> <handoffs> <resume_only> <kept>
-#                     <paths> <reasons> <pre_tokens> <post_tokens> <ctx...>
+#                     <paths> <reasons> <pre_tokens> <post_tokens> <modes> <sids> <ctx...>
 #
-# ONE ROW PER STOP, as before, so `rotate stats` keeps counting stops. The four
+# ONE ROW PER STOP, as before, so `rotate stats` keeps counting stops. The six
 # per-session columns are comma lists in the same session order as each other
 # (not as ctx_all, which is sorted): the path each session actually took, why,
-# and the compaction's preTokens/postTokens (empty where nothing compacted).
+# the compaction's preTokens/postTokens (empty where nothing compacted), the
+# mode that session was asked for, and its session id — which is what lets a row
+# whose `mode` is "mixed" say who asked for what.
 # `mode` stays the mode ASKED; a fallback shows up in `paths`, never as a
 # different mode, which is what keeps a fallback from making a week "mixed".
 #
@@ -1347,7 +1349,8 @@ rotate_write() {
 rotation_log_append() {
   local mode="$1" source="$2" sessions="$3" handoffs="$4" ronly="$5" kept="$6"
   local paths="$7" reasons="$8" pre_tokens="$9" post_tokens="${10}"
-  shift 10
+  local modes="${11}" sids="${12}"
+  shift 12
   local total=0 n=0 med=0 c sorted all=""
   for c in "$@"; do
     case "$c" in ''|*[!0-9]*) continue ;; esac
@@ -1375,9 +1378,9 @@ rotation_log_append() {
   else
     _rotation_log_migrate
   fi
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$mode" "$source" "$sessions" "$handoffs" "$ronly" "$kept" "$total" "$med" "$all" \
-    "$paths" "$reasons" "$pre_tokens" "$post_tokens" \
+    "$paths" "$reasons" "$pre_tokens" "$post_tokens" "$modes" "$sids" \
     >> "$ROTATION_LOG" 2>/dev/null || _rotation_log_warn
   return 0
 }
@@ -1387,10 +1390,12 @@ rotation_log_append() {
 #   V0  the first release
 #   V1  + ctx_all, so a week's median is a median of sessions
 #   V2  + the path each session took, why, and the compaction's token figures
+#   V3  + the mode each session was asked for, and its session id
 _ROTATION_LOG_HEADER_V0='timestamp	mode	source	sessions	handoffs	resume_only	kept	ctx_total	ctx_median'
 _ROTATION_LOG_HEADER_V1='timestamp	mode	source	sessions	handoffs	resume_only	kept	ctx_total	ctx_median	ctx_all'
 _ROTATION_LOG_HEADER_V2='timestamp	mode	source	sessions	handoffs	resume_only	kept	ctx_total	ctx_median	ctx_all	paths	reasons	pre_tokens	post_tokens'
-_ROTATION_LOG_HEADER="$_ROTATION_LOG_HEADER_V2"
+_ROTATION_LOG_HEADER_V3=$_ROTATION_LOG_HEADER_V2$'\tmodes\tsids'
+_ROTATION_LOG_HEADER="$_ROTATION_LOG_HEADER_V3"
 _rotation_log_warn() {
   printf 'claude-session: could not append to %s — this stop is not in the rotation log\n' "$ROTATION_LOG" >&2
 }
@@ -1424,13 +1429,13 @@ _rotation_log_migrate() {
   # exercised a first line that did not start with "timestamp" at all, so nothing
   # caught it. (Codex review, 2026-10-01.)
   #
-  # V2 added four columns at the END, so an older row reads as empty in each of
+  # V2 and V3 only added columns at the END, so an older row reads as empty in each of
   # them — "not recorded", which is true — and, as with ctx_all, only the header
   # has to change.
   local old_header
   case "$first" in
     "$_ROTATION_LOG_HEADER")    return 0 ;;   # already current
-    "$_ROTATION_LOG_HEADER_V0"|"$_ROTATION_LOG_HEADER_V1") : ;;   # ours: migrate it
+    "$_ROTATION_LOG_HEADER_V0"|"$_ROTATION_LOG_HEADER_V1"|"$_ROTATION_LOG_HEADER_V2") : ;;   # ours: migrate it
     *)                          return 0 ;;   # anything else is not ours
   esac
   old_header="$first"
@@ -1450,7 +1455,7 @@ _rotation_log_migrate() {
   first=$(head -1 "$ROTATION_LOG" 2>/dev/null)
   case "$first" in
     "$_ROTATION_LOG_HEADER")    store_unlock "$ROTATION_LOG"; return 0 ;;
-    "$_ROTATION_LOG_HEADER_V0"|"$_ROTATION_LOG_HEADER_V1") old_header="$first" ;;
+    "$_ROTATION_LOG_HEADER_V0"|"$_ROTATION_LOG_HEADER_V1"|"$_ROTATION_LOG_HEADER_V2") old_header="$first" ;;
     *)                          store_unlock "$ROTATION_LOG"; return 0 ;;
   esac
   tmp="$ROTATION_LOG.mig.$$"
@@ -5942,7 +5947,7 @@ do_stop() {
   # One slot per session, carrying everything the later passes need. Parallel
   # indexed arrays rather than one associative array because macOS ships bash
   # 3.2, which has no `declare -A`.
-  local -a _h_name _h_sid _h_cwd _h_tmux _h_agent _h_rot _h_state _h_path _h_nonce _h_mark _h_line
+  local -a _h_name _h_sid _h_cwd _h_tmux _h_agent _h_rot _h_asked _h_state _h_path _h_nonce _h_mark _h_line
   # The compact-resume slots, and the outcome every session ends with:
   #   _h_taken  the path actually taken (compact-resume|handoff|fresh|resume|kept)
   #   _h_why    a short reason code for the log
@@ -6007,6 +6012,8 @@ do_stop() {
     _h_name[$_n]="$name"; _h_sid[$_n]="$sid"; _h_cwd[$_n]="$cwd"
     _h_tmux[$_n]="$(tmux_name "$name" "$agent")"; _h_agent[$_n]="$agent"
     _h_rot[$_n]="$_STOP_ROTATE"
+    # What was ASKED, for the log: a fallback overwrites _h_rot.
+    _h_asked[$_n]="$_STOP_ROTATE"
     _h_state[$_n]="idle"; _h_path[$_n]=""; _h_nonce[$_n]=""
     # SOURCE is tracked per session, independently of mode. Folding it into the
     # mode comparison hid the case this exists to catch: with the default on and
@@ -6286,13 +6293,16 @@ do_stop() {
   done
 
   # ── PASS 4: CONFIRM, THEN CLOSE ─────────────────────────────────────────────
-  local sid_i _unreach_n mode_rows="" log_paths="" log_whys="" log_pre="" log_post="" _idle _ask_why _lp_sep=""
+  local sid_i _unreach_n mode_rows="" log_paths="" log_whys="" log_pre="" log_post="" log_modes="" log_sids="" _idle _ask_why _lp_sep=""
   # _log_session <i>: append one session to the log's per-session lists. An
   # empty figure stays an empty field — never dropped — so position N in every
   # list is the same session.
   _log_session() {
     log_paths="${log_paths}${_lp_sep}${_h_taken[$1]}"; log_whys="${log_whys}${_lp_sep}${_h_why[$1]}"
     log_pre="${log_pre}${_lp_sep}${_h_cpre[$1]}"; log_post="${log_post}${_lp_sep}${_h_cpost[$1]}"
+    log_modes="${log_modes}${_lp_sep}${_h_asked[$1]}"
+    # An id with a separator in it would shift every list after it.
+    log_sids="${log_sids}${_lp_sep}${_h_sid[$1]//[,[:space:]]/_}"
     _lp_sep=","
   }
   for (( i=0; i<_n; i++ )); do
@@ -6465,7 +6475,7 @@ do_stop() {
   # shut down cleanly over a log file.
   { [ "$n_sessions" -gt 0 ] && rotation_log_append \
       "${log_mode:-resume}" "${log_src:-default}" "$n_sessions" "$n_handoffs" "$n_ronly" "$kept" \
-      "$log_paths" "$log_whys" "$log_pre" "$log_post" $ctxs; } || :
+      "$log_paths" "$log_whys" "$log_pre" "$log_post" "$log_modes" "$log_sids" $ctxs; } || :
   printf '\nstate saved. Run cl start to bring these back.\n' >&2
   if [ "$nohandoff" -gt 0 ]; then
     printf '\n%s session(s) stopped WITHOUT a handoff — `cl start` will resume those as they were\n' "$nohandoff" >&2
@@ -6482,9 +6492,12 @@ do_stop() {
     printf 'They are in the saved state; close them by hand before `cl start`.\n' >&2
   fi
   if [ "$kept" -gt 0 ]; then
-    printf '\n%s session(s) left running for want of a handoff:\n' "$kept" >&2
-    printf '%s' "$kept_names" | sed '/^$/d; s/^/  · /' >&2
-    printf 'They are in the saved state either way, so `cl start` brings them back.\n' >&2
+    # `kept` also counts the ones listed above, which had no handoff to want.
+    if [ -n "$kept_names" ]; then
+      printf '\n%s session(s) left running for want of a handoff:\n' "$(printf '%s' "$kept_names" | grep -c .)" >&2
+      printf '%s' "$kept_names" | sed '/^$/d; s/^/  · /' >&2
+      printf 'They are in the saved state either way, so `cl start` brings them back.\n' >&2
+    fi
     # Non-zero: a stop that did not stop everything must not look successful to
     # a script, a shutdown hook, or a glance at the exit status.
     return 1
