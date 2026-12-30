@@ -233,12 +233,18 @@ one.
 
 **When the window runs out at a terminal, the operator decides.** `cl stop`
 lists the sessions still going, numbered, and keeps waiting for them. Typing a
-number (or `all`) and Enter cuts that session off: it is stopped as it is, with
-no handoff and no second question, and resumes from there. No answer means keep
-waiting; the list comes back every `CL_COMPACT_TIMEOUT`. So an attended stop has
-no worst case of its own. "At a terminal" means input and messages are both on
-it and the stop is in its foreground. Otherwise nobody can answer, and the
-window ends the wait. `cl compact` always ends with the window.
+number, several, or `all`, and Enter cuts those off: each is stopped with the
+rest, with no handoff and no "looks mid-task" question, and resumes from where it
+was. (One `cl` cannot tie to its tmux session, or that shares it with another
+Claude, is still asked about.) A session keeps its number for the whole stop. No
+answer means keep waiting; the list comes back every `CL_COMPACT_TIMEOUT`. So an
+attended stop has no worst case of its own.
+
+"At a terminal" means input and messages are both on it, the stop is in its
+foreground, and, inside tmux, somebody is attached. A script started from an open
+terminal window therefore counts; cron, a hook, a pipe or a background job does
+not. When nobody can answer, the window ends the wait. This is checked again every
+window. `cl compact` always ends with the window.
 
 ### Fallbacks
 
@@ -246,7 +252,7 @@ window ends the wait. `cl compact` always ends with the window.
 |---|---|
 | no `cl-done` token in time, unattended | skip `/compact`; fall back to `handoff` |
 | cut off by the operator after the window | stop it, **resume as-is**; reason `cut-off` |
-| exited while waited for past the window | **resume as-is**; reason `exited` |
+| exited while waited for past the window | **resume as-is**, unless it had compacted on its own; reason `exited` |
 | a boundary appears before `/compact` | `/compact` skipped; treated as compacted |
 | no manual boundary in time after `/compact`, unattended | **resume as-is**, not a handoff: an ask would queue behind the compaction and be written from the 20k summary **(R)** |
 | resume fails at start | resume plainly, report; never rotate from an unrequested handoff |

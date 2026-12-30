@@ -4783,7 +4783,8 @@ handoff_send_checked() {
 #
 # How long all of it may take, for every compacting session at once. Measured:
 # 88-137s for ~1M -> 20k tokens, plus a pre-compact turn at ~1M context. Kept
-# apart from CL_HANDOFF_BUDGET, so a stop's worst case is the sum of the two.
+# apart from CL_HANDOFF_BUDGET, so an unattended stop's worst case is the sum of
+# the two. At a terminal it is when the operator is first asked (_c_slow_ask).
 CL_COMPACT_TIMEOUT="${CL_COMPACT_TIMEOUT:-600}"
 
 # _tail_records <mark>: the records written after the mark, one per line. A
@@ -5187,12 +5188,13 @@ archive_state() {
 session_is_live() {
   local name="$1" sid="$2" agent="$3"
   if [ "$agent" = "claude" ]; then
-    tmux has-session -t "$(tmux_name "$name" claude)" 2>/dev/null && return 0
+    # "=": an exact name. Without it "api" is live for as long as "api-2" is.
+    tmux has-session -t "=$(tmux_name "$name" claude)" 2>/dev/null && return 0
     [ -n "$(session_pid "$sid" claude "$name")" ] && return 0
     [ -n "$(unbound_owner_pid "$name")" ]
     return $?
   elif [ "$agent" = "codex" ]; then
-    if tmux has-session -t "$(tmux_name "$name" codex)" 2>/dev/null \
+    if tmux has-session -t "=$(tmux_name "$name" codex)" 2>/dev/null \
        && tmux_owned "$(tmux_name "$name" codex)" codex "$sid"; then
       return 0
     fi
@@ -5439,81 +5441,128 @@ _c_compacted() {
 }
 
 # _stop_can_ask: is somebody at this terminal to answer? Input and messages
-# both have to be on it, and this stop in its foreground: a background job that
-# reads the terminal is suspended, not answered. Anything else (a script, a
-# hook, a pipe) is unattended and must never wait on a question.
+# both have to be on it, it has to be there still, and this stop has to be in its
+# foreground: a background job that reads the terminal is suspended, not
+# answered. A tmux pane nobody is attached to is a terminal with no one at it.
+# Anything else is unattended, and must never wait on a question. Asked again
+# every window, because the answer changes when somebody leaves.
 _stop_can_ask() {
   [ -t 0 ] && [ -t 2 ] || return 1
-  local pg tpg
+  { : </dev/tty; } 2>/dev/null || return 1
+  local pg tpg n
   read -r pg tpg <<< "$(ps -o pgid= -o tpgid= -p $$ 2>/dev/null)"
-  [ -n "$pg" ] && [ "$pg" = "$tpg" ]
+  [ -n "$pg" ] && [ "$pg" = "$tpg" ] || return 1
+  if [ -n "${TMUX:-}" ]; then
+    n=$(tmux display-message -p ${TMUX_PANE:+-t "$TMUX_PANE"} '#{session_attached}' 2>/dev/null)
+    [ "$n" != "0" ] || return 1
+  fi
+  return 0
 }
 
-# _human_secs <seconds>: "10m", "90s" — for a line a person reads.
+# _tty_flush: throw away what has been typed and not read, an unfinished line
+# included, so it is not taken as the answer to a question asked after it.
+_tty_flush() {
+  local junk
+  perl -MPOSIX -e 'tcflush(0, TCIFLUSH)' </dev/tty 2>/dev/null && return 0
+  while read -r -t 1 junk </dev/tty; do :; done 2>/dev/null
+  return 0
+}
+
+# _human_secs <seconds>: "10m", "45s", rounded down — for a line a person reads.
 _human_secs() {
-  if [ "$1" -ge 60 ] && [ $(( $1 % 60 )) -eq 0 ]; then printf '%sm' $(( $1 / 60 )); else printf '%ss' "$1"; fi
+  if [ "$1" -ge 60 ]; then printf '%sm' $(( $1 / 60 )); else printf '%ss' "$1"; fi
+}
+
+# _c_sweep_exited: past the window there is no limit left to end the wait for a
+# session that is gone, so its exit does. Sets c_pending (compact_phase's).
+_c_sweep_exited() {
+  local i
+  for (( i=0; i<_n; i++ )); do
+    [ "${_h_state[$i]}" = "cask" ] || continue
+    session_is_live "${_h_name[$i]}" "${_h_sid[$i]}" claude && continue
+    c_pending=$((c_pending-1))
+    _c_settle "$i" "exited"
+    printf 'ℹ "%s" exited while cl was waiting for it — not waiting any longer\n' "${_h_name[$i]}" >&2
+  done
+}
+
+# _c_settle <i> <reason>: stop waiting for this one, with no handoff. It resumes
+# as-is, unless it had already compacted on its own, which is kept.
+_c_settle() {
+  if [ "${_h_cauto[$1]}" = "1" ] && [ "${_h_cstate[$1]}" = "await_token" ]; then
+    _c_compacted "$1" "$(compact_boundary_after "${_h_cbase[$1]}")" "$2"
+  else
+    _h_cstate[$1]="resume"; _h_state[$1]="cdone"; _h_taken[$1]="resume"; _h_why[$1]="$2"
+    _c_clear "$1"
+  fi
 }
 
 # _c_slow_ask <waited>: name the sessions still being waited for, numbered, and
-# say how to cut one off. The numbers are fixed in _c_slow (dynamic scope) until
-# the next listing, so a session that finishes meanwhile cannot shift them.
+# say how to cut one off. A number is given once and kept (_c_slow, number ->
+# slot, dynamic scope): one typed for an earlier list still means that session.
 _c_slow_ask() {
-  local i n=0 doing
-  _c_slow=()
+  local i k n=0 only="" doing
+  if [ "${#_c_slow[@]}" -eq 0 ]; then
+    for (( i=0; i<_n; i++ )); do
+      [ "${_h_state[$i]}" = "cask" ] && _c_slow[$(( ${#_c_slow[@]} + 1 ))]="$i"
+    done
+  fi
   printf '\n⏳ still going after %s:\n' "$(_human_secs "$1")" >&2
-  for (( i=0; i<_n; i++ )); do
+  for (( k=1; k<=${#_c_slow[@]}; k++ )); do
+    i="${_c_slow[$k]}"
     [ "${_h_state[$i]}" = "cask" ] || continue
-    n=$((n+1)); _c_slow[$n]="$i"
+    n=$((n+1)); only="$k"
     if [ "${_h_cstate[$i]}" = "await_boundary" ]; then doing="compacting"
-    elif [ "${_h_cauto[$i]}" = "1" ]; then doing="already compacted, still on its last turn"
-    else doing="still on its last turn"; fi
-    printf '   %s) "%s" — %s\n' "$n" "${_h_name[$i]}" "$doing" >&2
+    elif [ "${_h_cauto[$i]}" = "1" ]; then doing="already compacted, has not finished its turn"
+    else doing="has not finished its turn"; fi
+    printf '   %s) "%s" — %s\n' "$k" "${_h_name[$i]}" "$doing" >&2
   done
   if [ "$n" -gt 1 ]; then
     printf '   Waiting for them. To cut one off, type its number (or "all") and press Enter.\n' >&2
   else
-    printf '   Waiting for it. To cut it off, type 1 and press Enter.\n' >&2
+    printf '   Waiting for it. To cut it off, type %s and press Enter.\n' "$only" >&2
   fi
 }
 
 # _c_cut <i>: the operator chose not to wait for this one. It is stopped with
 # the rest and resumes from where it is; no handoff is asked for, since that
 # would be more waiting. _h_cut marks the choice as made, so the kill does not
-# ask about the same session again.
+# ask whether it is mid-task: that is what the operator was just told.
 _c_cut() {
-  _h_cut[$1]=1
-  if [ "${_h_cauto[$1]}" = "1" ] && [ "${_h_cstate[$1]}" = "await_token" ]; then
-    _c_compacted "$1" "$(compact_boundary_after "${_h_cbase[$1]}")" "cut-off"
-  else
-    _h_cstate[$1]="resume"; _h_state[$1]="cdone"; _h_taken[$1]="resume"; _h_why[$1]="cut-off"
-    _c_clear "$1"
-  fi
-  printf '✂ "%s" cut off — it will be stopped as it is, and resume from there\n' "${_h_name[$1]}" >&2
+  _h_cut[$1]=1; c_pending=$((c_pending-1))
+  _c_settle "$1" "cut-off"
+  printf '✂ "%s" cut off — not waiting for it; it is stopped with the rest, and resumes from there\n' "${_h_name[$1]}" >&2
 }
 
-# _c_slow_answer <text>: act on what was typed. Returns how many were cut.
+# _c_slow_answer <text>: act on what was typed: "all", or numbers from the list.
+# One bad word and nothing is cut, rather than guessing at the rest.
 _c_slow_answer() {
-  local ans="$1" k i cut=0
-  ans="${ans//[[:space:]]/}"
-  case "$ans" in
-    '') return 0 ;;
-    all|ALL|All)
-      for (( k=1; k<=${#_c_slow[@]}; k++ )); do
-        i="${_c_slow[$k]}"
-        [ "${_h_state[$i]}" = "cask" ] && { _c_cut "$i"; cut=$((cut+1)); }
-      done ;;
-    [1-9]|[1-9][0-9])
-      i="${_c_slow[$ans]:-}"
-      if [ -z "$i" ]; then
-        printf '   no number %s in the list — still waiting\n' "$ans" >&2
-      elif [ "${_h_state[$i]}" != "cask" ]; then
-        printf '   "%s" is already done\n' "${_h_name[$i]}" >&2
-      else
-        _c_cut "$i"; cut=1
-      fi ;;
-    *) printf '   type a number from the list, or "all" — still waiting\n' >&2 ;;
-  esac
-  return "$cut"
+  local k i; local -a words=()
+  IFS=$' \t,' read -r -a words <<< "$1"
+  [ "${#words[@]}" -gt 0 ] || return 0
+  if [ "${#words[@]}" -eq 1 ]; then
+    case "${words[0]}" in
+      all|ALL|All)
+        for (( k=1; k<=${#_c_slow[@]}; k++ )); do
+          i="${_c_slow[$k]}"; [ "${_h_state[$i]}" != "cask" ] || _c_cut "$i"
+        done
+        return 0 ;;
+    esac
+  fi
+  for k in "${words[@]}"; do
+    case "$k" in
+      [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) : ;;
+      *) printf '   type a number from the list, or "all" — still waiting\n' >&2; return 0 ;;
+    esac
+    if [ -z "${_c_slow[$k]:-}" ]; then
+      printf '   no number %s in the list — still waiting\n' "$k" >&2; return 0
+    fi
+  done
+  for k in "${words[@]}"; do
+    i="${_c_slow[$k]}"
+    if [ "${_h_state[$i]}" = "cask" ]; then _c_cut "$i"
+    else printf '   "%s" is already done\n' "${_h_name[$i]}" >&2; fi
+  done
 }
 
 # compact_phase [stop|compact]: steps 2-5 of compact-resume for every
@@ -5636,10 +5685,9 @@ compact_phase() {
     now=$(date +%s)
     if [ "$now" -ge "$deadline" ]; then
       [ "$_c_purpose" = "stop" ] && _stop_can_ask || break
-      if [ "$asking" = "0" ]; then
-        # Whatever was typed before the question is not an answer to it.
-        while read -r -t 1 ans </dev/tty; do :; done 2>/dev/null
-      fi
+      _c_sweep_exited; [ "$c_pending" -gt 0 ] || break
+      # Whatever was typed before the question is not an answer to it.
+      [ "$asking" = "1" ] || _tty_flush
       asking=1
       _c_slow_ask $(( now - began ))
       deadline=$(( now + (CL_COMPACT_TIMEOUT > 0 ? CL_COMPACT_TIMEOUT : 60) ))
@@ -5708,21 +5756,15 @@ compact_phase() {
     done
     [ "$c_pending" -gt 0 ] || break
     if [ "$asking" = "1" ]; then
-      # No limit any more, so a session that exits must end its own wait.
-      for (( i=0; i<_n; i++ )); do
-        [ "${_h_state[$i]}" = "cask" ] || continue
-        session_is_live "${_h_name[$i]}" "${_h_sid[$i]}" claude && continue
-        _h_cstate[$i]="resume"; _h_state[$i]="cdone"; _h_taken[$i]="resume"; _h_why[$i]="exited"
-        _c_clear "$i"; c_pending=$((c_pending-1))
-        printf 'ℹ "%s" exited before it compacted — it will resume as-is\n' "${_h_name[$i]}" >&2
-      done
-      if [ "$c_pending" -gt 0 ] && read -r -t 1 ans </dev/tty; then
-        _c_slow_answer "$ans"; c_pending=$((c_pending-$?))
-      fi
+      _c_sweep_exited
+      if [ "$c_pending" -gt 0 ] && read -r -t 1 ans </dev/tty; then _c_slow_answer "$ans"; fi
     fi
     # Kept beside the read: a terminal at end of input fails it at once.
     [ "$c_pending" -gt 0 ] && sleep 1
   done
+
+  # An answer typed as the wait ended must not reach a kill prompt further on.
+  [ "$asking" = "1" ] && _tty_flush
 
   # ── what the window left unfinished ──
   for (( i=0; i<_n; i++ )); do
@@ -7566,9 +7608,10 @@ cl stop [flags]   prepare each Claude session by its mode (`cl mode`):
 
   Compaction wait: CL_COMPACT_TIMEOUT for all sessions at once (600s). After
   that, at a terminal, it lists who is still going, keeps waiting, and lets you
-  cut one off; run from a script, it stops waiting.
+  cut one off; with no terminal, or nobody attached to it, it stops waiting.
   Handoff wait: CL_HANDOFF_TIMEOUT per round (180s), CL_HANDOFF_BUDGET in
-  total (300s). Asks before killing a session that is still mid-task.
+  total (300s). Asks before killing a session that is still
+  mid-task, unless you cut it off.
 EOF
 }
 
