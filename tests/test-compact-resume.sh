@@ -17,6 +17,9 @@
 # So the simulated agent below writes the transcript the way Claude does, and
 # each case drives one of those wrong answers to show cl does not take it.
 set -u
+# Run from inside tmux, $TMUX outranks TMUX_TMPDIR: every tmux call here,
+# kill-server included, would reach the server the suite was started in.
+unset TMUX
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CL="$HERE/../bin/claude-session"
 FIX="$(mktemp -d "${TMPDIR:-/tmp}/cl-compact.XXXXXX")"
@@ -467,17 +470,27 @@ echo "retire_session skips its prompt only on the idle-proven argument"
 LIB="$FIX/retire.sh"
 awk '/^retire_session\(\) \{/{f=1} f{print} f && /^}$/{exit}' "$CL" > "$LIB.orig"
 grep -q '^retire_session()' "$LIB.orig" || setup_failed "could not extract retire_session"
-sed 's|</dev/tty|<"$RS_TTY"|' "$LIB.orig" > "$LIB"
-[ "$(grep -c '<"$RS_TTY"' "$LIB")" -gt 0 ] && ! grep -q '</dev/tty' "$LIB" \
+sed 's|<[[:space:]]*/dev/tty|<"$RS_TTY"|' "$LIB.orig" > "$LIB"
+[ "$(grep -c '<"$RS_TTY"' "$LIB")" -gt 0 ] && ! grep -v '^[[:space:]]*#' "$LIB" | grep -q '/dev/tty' \
   || setup_failed "could not point retire_session's prompts at an answer file"
-printf 'n\n' > "$FIX/answer-n"; printf 'y\n' > "$FIX/answer-y"; printf '\n' > "$FIX/answer-enter"
+printf 'n\n' > "$FIX/answer-n"; printf 'y\n' > "$FIX/answer-y"; printf 'Y\n' > "$FIX/answer-Y1"; printf '\n' > "$FIX/answer-enter"
 rs_run() { # <idle-proven> -> retire_session, its killed tmux targets in rs.killed
   : > "$FIX/rs.killed"
   ( . "$LIB"
     RS_TTY="$FIX/answer-${RS_ANS:-n}"
     agent_hint() { printf claude; }
-    tmux() { case "$1" in has-session) return 0 ;; kill-session) printf '%s\n' "$3" >> "$FIX/rs.killed"; return 0 ;; esac; return 1; }
-    session_busy() { return 0; }
+    tmux() { case "$1" in has-session) return "${RS_BARE:-0}" ;; kill-session) printf '%s\n' "$3" >> "$FIX/rs.killed"; return 0 ;; esac; return 1; }
+    session_busy() { return "${RS_QUIET:-0}"; }
+    # RS_BARE=1: no tmux session, so the process itself is the target. Every
+    # lookup and the signal are stubbed; no pid here is ever really looked at.
+    session_pid() { echo 4343; }
+    start_token() { echo tok; }
+    pgrep() { return 1; }
+    ps() { echo 1; }
+    claude_busy() { return "${RS_QUIET:-0}"; }
+    retire_process() { printf 'pid %s\n' "$1" >> "$FIX/rs.killed"; return 0; }
+    surviving_children() { :; }
+    clear_launch() { :; }
     close_iterm_tab() { :; }
     tmux_claude_binding() { printf '%s\n' "${RS_BIND:-bound}"; }
     _rs_recheck() { :; }
@@ -491,13 +504,25 @@ check "…answered no, nothing is killed" "" "$(rs_killed 0)"
 check "…just Enter is a no" "1" "$(RS_ANS=enter rs 0)"
 check "…with no terminal to answer from, it is a no" "1" "$(RS_ANS=missing rs 0)"
 check "…and answered yes, it is stopped" "0 =N" "$(RS_ANS=y rs 0) $(RS_ANS=y rs_killed 0)"
+check "…a capital Y is a yes too" "0" "$(RS_ANS=Y1 rs 0)"
+check "…and one at rest is stopped without asking" "0" "$(RS_QUIET=1 rs 0)"
 check "with it, the prompt is skipped and the session stopped" "0" "$(rs 1)"
 check "an unbound session is asked about even with the proof (and kept)" "1" "$(RS_BIND=unbound rs 1)"
 check "…and stopped once answered yes" "0" "$(RS_BIND=unbound RS_ANS=y rs 1)"
+# Quiet as well, or the ordinary mid-task prompt would stand in for this one.
+check "…quiet or not" "1 " "$(RS_QUIET=1 RS_BIND=unbound rs 1) $(RS_QUIET=1 RS_BIND=unbound rs_killed 1)"
+contains "…saying why" "$(RS_QUIET=1 RS_BIND=unbound rs_err 1)" "cl cannot tie the tmux session at N to this session"
 check "a foreign-stamped one is not cl's to stop, whatever the proof" "4" "$(RS_BIND=foreign:codex rs 1)"
 check "…nor whatever the answer" "4 " "$(RS_BIND=foreign:codex RS_ANS=y rs 1) $(RS_BIND=foreign:codex RS_ANS=y rs_killed 1)"
 check "one another Claude shares is asked about even with the proof (and kept)" "1" "$(RS_BIND=shared:4242 rs 1)"
 contains "…naming the other session's pid" "$(RS_BIND=shared:4242 rs_err 1)" "also runs another Claude session (pid 4242)"
+check "…quiet or not" "1 " "$(RS_QUIET=1 RS_BIND=shared:4242 rs 1) $(RS_QUIET=1 RS_BIND=shared:4242 rs_killed 1)"
+check "a bare process that looks busy is asked about (and kept)" "1 " "$(RS_BARE=1 rs 0) $(RS_BARE=1 rs_killed 0)"
+check "…just Enter is a no" "1" "$(RS_BARE=1 RS_ANS=enter rs 0)"
+check "…with no terminal to answer from, it is a no" "1" "$(RS_BARE=1 RS_ANS=missing rs 0)"
+check "…and answered yes, it is stopped" "0 pid 4343" "$(RS_BARE=1 RS_ANS=y rs 0) $(RS_BARE=1 RS_ANS=y rs_killed 0)"
+check "…and with the proof, stopped without asking" "0" "$(RS_BARE=1 rs 1)"
+check "…but written to since, it is asked about, quiet or not" "1 0" "$(RS_BARE=1 RS_QUIET=1 rs ask) $(RS_BARE=1 RS_QUIET=1 RS_ANS=y rs ask)"
 
 echo "the token counts only once the transcript has stopped growing"
 reset

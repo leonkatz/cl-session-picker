@@ -16,6 +16,9 @@
 # The simulated agent is test-compact-resume.sh's own, read out of that file,
 # so both suites drive exactly the same transcript tail Claude Code writes.
 set -u
+# Run from inside tmux, $TMUX outranks TMUX_TMPDIR: every tmux call here,
+# kill-server included, would reach the server the suite was started in.
+unset TMUX
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CL="$HERE/../bin/claude-session"
 FIX="$(mktemp -d "${TMPDIR:-/tmp}/cl-compactcmd.XXXXXX")"

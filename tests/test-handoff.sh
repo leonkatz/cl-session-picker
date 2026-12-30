@@ -8,6 +8,9 @@
 # CL_HANDOFF_FALLBACK_BASE both point inside the throwaway dir), and every
 # destructive path is exercised only via --dry-run or --no-handoff.
 set -u
+# Run from inside tmux, $TMUX outranks TMUX_TMPDIR: every tmux call here,
+# kill-server included, would reach the server the suite was started in.
+unset TMUX
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CL="$HERE/../bin/claude-session"
 FIX="$(mktemp -d "${TMPDIR:-/tmp}/cl-handoff.XXXXXX")"; trap 'live_down; rm -rf "$FIX"' EXIT
@@ -835,6 +838,10 @@ st_alive=0; rtmux has-session -t StrictStop 2>/dev/null && st_alive=1
 check "--require-handoff leaves the session running" "1" "$st_alive"
 check "…and exits non-zero so a script cannot miss it" "1" "$st_rc"
 contains "…naming the way out" "$st_out" "cl handoff"
+# Other fixture sessions are kept too, so the count is held to the names listed.
+st_kept=$(printf '%s\n' "$st_out" | awk '/left running for want of a handoff:$/{f=1; print; next} f && /^  · /{print; next} f{exit}')
+contains "…and listing it as kept for want of one" "$st_kept" "  · StrictStop"
+check "…with a count that matches the list" "$(printf '%s\n' "$st_kept" | grep -c '^  · ')" "$(printf '%s\n' "$st_kept" | sed -n 's/ session(s) left running.*//p')"
 rtmux kill-session -t StrictStop >/dev/null 2>&1 || true
 rm -f "$HOME/.claude/projects/p1/sid-strict.jsonl"
 
