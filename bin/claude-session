@@ -5452,6 +5452,10 @@ _stop_can_ask() {
   local pg tpg n
   read -r pg tpg <<< "$(ps -o pgid= -o tpgid= -p $$ 2>/dev/null)"
   [ -n "$pg" ] && [ "$pg" = "$tpg" ] || return 1
+  # A closed terminal still opens and still looks like one; only a write fails.
+  # Not a builtin: what bash cannot write stays in its buffer, and comes out in a
+  # later $( ). Not /usr/bin/printf: it exits 0 when the write fails.
+  /bin/echo -n $'\r' 2>/dev/null >/dev/tty || return 1
   if [ -n "${TMUX:-}" ]; then
     n=$(tmux display-message -p ${TMUX_PANE:+-t "$TMUX_PANE"} '#{session_attached}' 2>/dev/null)
     [ "$n" != "0" ] || return 1
@@ -5531,7 +5535,7 @@ _c_slow_ask() {
 _c_cut() {
   _h_cut[$1]=1; c_pending=$((c_pending-1))
   _c_settle "$1" "cut-off"
-  printf '✂ "%s" cut off — not waiting for it; it is stopped with the rest, and resumes from there\n' "${_h_name[$1]}" >&2
+  printf '✂ "%s" cut off — not waiting for it; it will resume from where it is\n' "${_h_name[$1]}" >&2
 }
 
 # _c_slow_answer <text>: act on what was typed: "all", or numbers from the list.
@@ -5577,7 +5581,7 @@ _c_slow_answer() {
 # Every outcome is one of the spec's fallback table, and nothing else:
 #   compacted          -> stop it; resume with a first prompt
 #   a boundary before /compact -> /compact skipped; treated as compacted
-#   cut off            -> stop it, resume as-is: the operator's answer when a
+#   cut off            -> stop it, resume as-is (or from its own compaction): the operator's answer when a
 #                         stop at a terminal has waited a whole window
 #   exited while waiting past the window -> resume as-is
 #   no token in time   -> skip /compact; fall back to a handoff (unattended)
@@ -5764,7 +5768,8 @@ compact_phase() {
   done
 
   # An answer typed as the wait ended must not reach a kill prompt further on.
-  [ "$asking" = "1" ] && _tty_flush
+  # Only while still in the foreground: from the background it would suspend cl.
+  [ "$asking" = "1" ] && _stop_can_ask && _tty_flush
 
   # ── what the window left unfinished ──
   for (( i=0; i<_n; i++ )); do
@@ -7608,7 +7613,8 @@ cl stop [flags]   prepare each Claude session by its mode (`cl mode`):
 
   Compaction wait: CL_COMPACT_TIMEOUT for all sessions at once (600s). After
   that, at a terminal, it lists who is still going, keeps waiting, and lets you
-  cut one off; with no terminal, or nobody attached to it, it stops waiting.
+  cut one off; with no terminal, or in a detached tmux session, it stops
+  waiting.
   Handoff wait: CL_HANDOFF_TIMEOUT per round (180s), CL_HANDOFF_BUDGET in
   total (300s). Asks before killing a session that is still
   mid-task, unless you cut it off.

@@ -884,6 +884,16 @@ check "the stop ends by itself, exit 0" "0" "$(cat "$FIX/detached.rc" 2>/dev/nul
 not_contains "…with no question put" "$detached" "still going after"
 contains "…falling back to a handoff" "$detached" 'no cl-done reply from "Detached"'
 
+echo "nor is a terminal that has been closed"
+# With hangups ignored the stop outlives its terminal, which still opens.
+{ echo "trap '' HUP"; awk '/^_stop_can_ask\(\) \{/{f=1} f{print} f && /^}$/{exit}' "$CL"
+  echo "_stop_can_ask; a=\$?; sleep 3; _stop_can_ask; echo \"\$a \$?\" > '$FIX/closed.rc'"; } > "$FIX/closed.sh"
+python3 -c 'import os, pty, sys, time
+pid, fd = pty.fork()
+if pid == 0: os.execv("/bin/bash", ["bash", sys.argv[1]])
+time.sleep(1.5); os.close(fd); time.sleep(3)' "$FIX/closed.sh"
+check "it can be asked while open, and not once closed" "0 1" "$(cat "$FIX/closed.rc" 2>/dev/null)"
+
 echo "cl compact at a terminal ends with the window too"
 reset
 mk_agent OnlyC sid-oc silent

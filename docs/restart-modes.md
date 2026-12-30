@@ -235,8 +235,8 @@ one.
 lists the sessions still going, numbered, and keeps waiting for them. Typing a
 number, several, or `all`, and Enter cuts those off: each is stopped with the
 rest, with no handoff and no "looks mid-task" question, and resumes from where it
-was. (One `cl` cannot tie to its tmux session, or that shares it with another
-Claude, is still asked about.) A session keeps its number for the whole stop. No
+was. (A session `cl` cannot tie to its tmux session, or one that shares it with
+another Claude, is still asked about.) A session keeps its number for the whole stop. No
 answer means keep waiting; the list comes back every `CL_COMPACT_TIMEOUT`. So an
 attended stop has no worst case of its own.
 
@@ -251,8 +251,8 @@ window. `cl compact` always ends with the window.
 | what went wrong | what happens |
 |---|---|
 | no `cl-done` token in time, unattended | skip `/compact`; fall back to `handoff` |
-| cut off by the operator after the window | stop it, **resume as-is**; reason `cut-off` |
-| exited while waited for past the window | **resume as-is**, unless it had compacted on its own; reason `exited` |
+| cut off by the operator after the window | stop it, **resume as-is**, unless it had compacted on its own; reason `cut-off` |
+| exited, once the window has run out | **resume as-is**, unless it had compacted on its own; reason `exited` |
 | a boundary appears before `/compact` | `/compact` skipped; treated as compacted |
 | no manual boundary in time after `/compact`, unattended | **resume as-is**, not a handoff: an ask would queue behind the compaction and be written from the 20k summary **(R)** |
 | resume fails at start | resume plainly, report; never rotate from an unrequested handoff |
