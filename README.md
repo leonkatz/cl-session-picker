@@ -560,6 +560,8 @@ Every `cl stop` appends one line to
 `~/.config/claude-session/rotation-log.tsv`: the mode asked, which layer
 decided, how many sessions, how many handoffs landed, the **path each session
 actually took and why** (a fallback shows up there, not as a different mode),
+the **mode each session was asked for** beside its session id (so a `mixed` stop
+still says which was which),
 the compaction's `preTokens` / `postTokens`, and **every session's
 context size at stop time** — the per-call cost rotation removes. Keeping each
 size, rather than just a per-stop summary, is what lets the weekly figure be a
