@@ -491,6 +491,7 @@ rs_run() { # <idle-proven> -> retire_session, its killed tmux targets in rs.kill
     retire_process() { printf 'pid %s\n' "$1" >> "$FIX/rs.killed"; return 0; }
     surviving_children() { :; }
     clear_launch() { :; }
+    kill() { :; }   # 4343 could be somebody's real process
     close_iterm_tab() { :; }
     tmux_claude_binding() { printf '%s\n' "${RS_BIND:-bound}"; }
     _rs_recheck() { :; }
@@ -503,6 +504,7 @@ check "without proof of rest, a busy-looking session is asked about (and kept)" 
 check "…answered no, nothing is killed" "" "$(rs_killed 0)"
 check "…just Enter is a no" "1" "$(RS_ANS=enter rs 0)"
 check "…with no terminal to answer from, it is a no" "1" "$(RS_ANS=missing rs 0)"
+contains "…and says it was left running" "$(RS_ANS=missing rs_err 0)" "left N running"
 check "…and answered yes, it is stopped" "0 =N" "$(RS_ANS=y rs 0) $(RS_ANS=y rs_killed 0)"
 check "…a capital Y is a yes too" "0" "$(RS_ANS=Y1 rs 0)"
 check "…and one at rest is stopped without asking" "0" "$(RS_QUIET=1 rs 0)"
@@ -520,7 +522,9 @@ check "…quiet or not" "1 " "$(RS_QUIET=1 RS_BIND=shared:4242 rs 1) $(RS_QUIET=
 check "a bare process that looks busy is asked about (and kept)" "1 " "$(RS_BARE=1 rs 0) $(RS_BARE=1 rs_killed 0)"
 check "…just Enter is a no" "1" "$(RS_BARE=1 RS_ANS=enter rs 0)"
 check "…with no terminal to answer from, it is a no" "1" "$(RS_BARE=1 RS_ANS=missing rs 0)"
+contains "…and says it was left running" "$(RS_BARE=1 RS_ANS=missing rs_err 0)" "left N running"
 check "…and answered yes, it is stopped" "0 pid 4343" "$(RS_BARE=1 RS_ANS=y rs 0) $(RS_BARE=1 RS_ANS=y rs_killed 0)"
+check "…a capital Y is a yes too" "0" "$(RS_BARE=1 RS_ANS=Y1 rs 0)"
 check "…and with the proof, stopped without asking" "0" "$(RS_BARE=1 rs 1)"
 check "…but written to since, it is asked about, quiet or not" "1 0" "$(RS_BARE=1 RS_QUIET=1 rs ask) $(RS_BARE=1 RS_QUIET=1 RS_ANS=y rs ask)"
 

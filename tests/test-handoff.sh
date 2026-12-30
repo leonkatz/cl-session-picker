@@ -46,6 +46,10 @@ not_contains() { case "$2" in *"$3"*) bad "$1" "expected output NOT to contain [
 
 export HOME="$FIX/home"
 BASEPATH="/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"
+# A private tmux server for the whole suite. `env -i` drops the environment, so
+# every call names it: without it, a real stop looks for this fixture's names on
+# the default server, and kills a session there that has one.
+TMUX_TMPDIR="$FIX/tmux-tmp"; mkdir -p "$TMUX_TMPDIR"
 mkdir -p "$HOME/.claude/projects/p1" "$FIX/work1" "$FIX/work2"
 # The handoff rotation is what this suite covers, so it runs in handoff mode:
 # a stored legacy "on", which must keep meaning handoff now that the built-in
@@ -105,7 +109,7 @@ live_down() { [ -f "$LIVE_PIDS" ] && xargs kill < "$LIVE_PIDS" 2>/dev/null; retu
 LIVE_ARGV=("claude --resume sid-big" "claude --resume sid-small")
 
 run_list() {
-  env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash "$CL" --list 2>/dev/null
+  env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash "$CL" --list 2>/dev/null
 }
 
 echo "context_size + rotate_hint (via --list)"
@@ -116,7 +120,7 @@ contains "T-Small shows its small total, rendered as 9k" "$out" "9k"
 not_contains "T-Small is not flagged rotate" "$(printf '%s\n' "$out" | grep 'T-Small')" "rotate"
 
 echo "rotate on age alone"
-old_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_ROTATE_AGE_DAYS=0 bash "$CL" --list 2>/dev/null | grep 'T-Small')
+old_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_ROTATE_AGE_DAYS=0 bash "$CL" --list 2>/dev/null | grep 'T-Small')
 contains "age-based rotate fires even with a small context, once the threshold is 0 days" "$old_out" "rotate"
 
 echo "rotate never fires for Codex (start --fresh is Claude-only)"
@@ -131,7 +135,7 @@ printf '{"id":"%s","thread_name":"OldCodex","updated_at":"2020-01-01T00:00:00Z"}
 printf '{"type":"session_meta","payload":{"id":"%s","cwd":"%s"}}\n' "$ID_OLDCODEX" "$FIX/work1" \
   > "$HOME/.codex/sessions/2020/01/01/rollout-2020-01-01T00-00-00-$ID_OLDCODEX.jsonl"
 touch -t 202001010000 "$HOME/.codex/sessions/2020/01/01/rollout-2020-01-01T00-00-00-$ID_OLDCODEX.jsonl"
-codex_rotate_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CODEX_HOME="$CODEX_HOME" bash "$CL" --list 2>/dev/null | grep OldCodex)
+codex_rotate_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CODEX_HOME="$CODEX_HOME" bash "$CL" --list 2>/dev/null | grep OldCodex)
 not_contains "an old Codex row is never flagged rotate" "$codex_rotate_out" "rotate"
 rm -f "$CODEX_HOME/session_index.jsonl"; rm -rf "$HOME/.codex/sessions/2020"
 
@@ -139,7 +143,7 @@ echo "handoff fallback (unreachable dir)"
 RO="$FIX/ro-parent"; mkdir -p "$RO"; chmod 000 "$RO"
 FALLBACK="$FIX/fallback-state"
 live_up
-stop_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" \
+stop_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" \
   CL_HANDOFF_DIR="$RO/hdir" CL_HANDOFF_FALLBACK_BASE="$FALLBACK" \
   bash "$CL" stop --dry-run 2>&1)
 chmod 755 "$RO"
@@ -153,7 +157,7 @@ echo "handoff dir success (writable dir)"
 # would create it fine. See handoff_root_preview's comment for that tradeoff.
 HDIR="$FIX/dir-ok"; mkdir -p "$HDIR"
 live_up
-stop_out2=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" \
+stop_out2=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" \
   CL_HANDOFF_DIR="$HDIR" \
   bash "$CL" stop --dry-run 2>&1)
 not_contains "a writable handoff base never logs a fallback notice" "$stop_out2" "handoff dir unusable"
@@ -165,13 +169,13 @@ check "no state.json written by a dry-run stop" "0" "$state_exists"
 
 echo "cl stop --no-handoff skips the handoff step entirely"
 live_up
-noh_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$FIX/dir-noh" \
+noh_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$FIX/dir-noh" \
   bash "$CL" stop --no-handoff --keep-tabs 2>&1)
 not_contains "--no-handoff never asks for a handoff" "$noh_out" "asked"
 not_contains "--no-handoff never mentions the handoff dir" "$noh_out" "handoff dir unusable"
 
 echo "cl stop rejects an unrecognised flag rather than silently ignoring it"
-bad_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash "$CL" stop --bogus-flag 2>&1); bad_rc=$?
+bad_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash "$CL" stop --bogus-flag 2>&1); bad_rc=$?
 check "unrecognised stop flag exits non-zero" "1" "$bad_rc"
 contains "…and says which flag" "$bad_out" "--bogus-flag"
 
@@ -241,7 +245,7 @@ BLOCKED_DIR="$FIX/blocked-dir"
 BLOCKED_FALLBACK="$FIX/blocked-fallback"   # the fallback base itself is a FILE
 : > "$BLOCKED_FALLBACK"
 live_up
-blocked_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" \
+blocked_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" \
   CL_HANDOFF_DIR="$BLOCKED_DIR" CL_HANDOFF_FALLBACK_BASE="$BLOCKED_FALLBACK" \
   CL_HANDOFF_TIMEOUT=1 bash "$CL" stop --keep-tabs 2>&1)
 contains "a blocked dir falls back, and a blocked fallback is reported as unusable, not silently accepted" \
@@ -249,7 +253,7 @@ contains "a blocked dir falls back, and a blocked fallback is reported as unusab
 rm -rf "$BLOCKED_DIR" "$BLOCKED_FALLBACK"
 
 echo "cl start --fresh (dry-run)"
-fresh_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$FIX/dir-fresh" \
+fresh_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$FIX/dir-fresh" \
   bash "$CL" start --fresh "T-Big" --dry-run 2>&1)
 contains "dry-run fresh-start reports what it would do, not silence" "$fresh_out" "would launch fresh"
 contains "the fresh-start prompt points at the handoff path" "$fresh_out" "T-Big.md"
@@ -258,7 +262,7 @@ fh_exists=0; [ -e "$HOME/.config/claude-session/fresh-history.json" ] && fh_exis
 check "dry-run never writes the fresh-history recovery log" "0" "$fh_exists"
 
 echo "cl start --fresh refuses an unknown name"
-unk_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash "$CL" start --fresh "Does Not Exist" --dry-run 2>&1); unk_rc=$?
+unk_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash "$CL" start --fresh "Does Not Exist" --dry-run 2>&1); unk_rc=$?
 check "unknown name exits non-zero" "1" "$unk_rc"
 contains "…and says so" "$unk_out" "no claude session named"
 
@@ -268,7 +272,7 @@ echo "plain 'cl start' (no --fresh) is unaffected"
 # fixture's sessions are live now (see live_up), so that side effect is gone and
 # the case is stated instead of inherited.
 live_down; printf '[]\n' > "$HOME/.config/claude-session/state.json"
-plain_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash "$CL" start 2>&1); plain_rc=$?
+plain_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash "$CL" start 2>&1); plain_rc=$?
 check "plain start exits non-zero on an empty saved state" "1" "$plain_rc"
 contains "…and says so rather than crashing" "$plain_out" "saved state is empty"
 
@@ -278,7 +282,6 @@ contains "…and says so rather than crashing" "$plain_out" "saved state is empt
 # to what real tmux accepts as a send-keys target. Both the setup commands
 # below and every `cl` invocation in this section must share this same
 # TMUX_TMPDIR so they talk to the one throwaway server, never the user's.
-TMUX_TMPDIR="$FIX/tmux-tmp"; mkdir -p "$TMUX_TMPDIR"
 rtmux() { TMUX_TMPDIR="$TMUX_TMPDIR" tmux "$@"; }
 # Stamped the way cl stamps its own sessions: the stop kills a tmux session
 # only when it is bound to the session being stopped.
@@ -444,7 +447,7 @@ echo "the instruction is replaceable — the tool supplies mechanism, you supply
 PROMPTS="$HOME/.config/claude-session"; mkdir -p "$PROMPTS"
 PDIR="$FIX/prompt-dir"; mkdir -p "$PDIR"
 
-default_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$PDIR" \
+default_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$PDIR" \
   CL_HANDOFF_PROMPT_FILE="$PROMPTS/does-not-exist.txt" \
   bash "$CL" start --fresh "T-Big" --dry-run 2>&1)
 contains "with no custom file, the default instruction is used" "$default_out" "Read your handoff at"
@@ -452,7 +455,7 @@ contains "with no custom file, the default instruction is used" "$default_out" "
 printf 'CUSTOM-MARKER tidy {{name}} then write {{handoff}} with {{nonce}} under {{store}}\n' \
   > "$PROMPTS/handoff-prompt.txt"
 printf 'CUSTOM-RESUME read {{handoff}} and carry on\n' > "$PROMPTS/resume-prompt.txt"
-custom_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$PDIR" \
+custom_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$PDIR" \
   bash "$CL" start --fresh "T-Big" --dry-run 2>&1)
 contains "a custom resume prompt replaces the default outright" "$custom_out" "CUSTOM-RESUME"
 not_contains "…so the default text is gone, not appended to" "$custom_out" "Read your handoff at"
@@ -462,7 +465,7 @@ contains "…with {{handoff}} substituted for the real path" "$custom_out" "$PDI
 # into a pane asks for nothing, and the stop would then wait out its whole
 # timeout for a handoff no one was asked to write.
 : > "$PROMPTS/resume-prompt.txt"
-empty_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$PDIR" \
+empty_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$PDIR" \
   bash "$CL" start --fresh "T-Big" --dry-run 2>&1)
 contains "an empty custom prompt falls back to the default, never to silence" "$empty_out" "Read your handoff at"
 rm -f "$PROMPTS/handoff-prompt.txt" "$PROMPTS/resume-prompt.txt"
@@ -473,10 +476,10 @@ echo "the dry run previews the same path a real run would write"
 # preview still advertised a Sessions/ level the real resolver had dropped.
 PV="$FIX/preview-agree"; mkdir -p "$PV"
 live_up
-prev=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$PV" \
+prev=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$PV" \
   bash "$CL" stop --dry-run 2>&1 | grep -o "$PV[^ ]*T-Big.md" | head -1)
 live_up
-env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$PV" CL_HANDOFF_TIMEOUT=1 \
+env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$PV" CL_HANDOFF_TIMEOUT=1 \
   bash "$CL" stop --keep-tabs >/dev/null 2>&1
 real_dir_ok=0; [ -d "$PV" ] && real_dir_ok=1
 check "a real run creates the directory the preview named" "1" "$real_dir_ok"
@@ -550,7 +553,7 @@ RO2="$FIX/ro-fallback"; mkdir -p "$RO2/primary" "$RO2/fb"
 chmod 555 "$RO2/primary"      # primary exists but rejects writes -> fall back
 chmod 555 "$RO2/fb"           # fallback exists, is a dir, and ALSO rejects writes
 live_up
-fb_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" \
+fb_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" \
   CL_HANDOFF_DIR="$RO2/primary" CL_HANDOFF_FALLBACK_BASE="$RO2/fb" \
   CL_HANDOFF_TIMEOUT=1 bash "$CL" stop --keep-tabs 2>&1)
 chmod 755 "$RO2/primary" "$RO2/fb"
@@ -563,7 +566,7 @@ echo "dry run and a real run agree on a first install"
 NEW="$FIX/never-used/handoff"          # does not exist; its parent is writable
 NUFB="$FIX/nu-fallback"
 live_up
-new_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$NEW" \
+new_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$NEW" \
   CL_HANDOFF_FALLBACK_BASE="$NUFB" bash "$CL" stop --dry-run 2>&1)
 contains "the previewed path is under the configured dir" "$new_out" "$NEW/T-Big.md"
 not_contains "…a creatable dir is not announced as unusable" "$new_out" "handoff dir unusable"
@@ -571,7 +574,7 @@ not_contains "…and the fallback is not named"               "$new_out" "nu-fal
 check "…while the dry run still creates nothing" "0" "$([ -e "$NEW" ] && echo 1 || echo 0)"
 # And prove the preview told the truth: a real run uses that same path.
 live_up
-env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$NEW" \
+env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$NEW" \
   CL_HANDOFF_FALLBACK_BASE="$NUFB" CL_HANDOFF_TIMEOUT=1 \
   bash "$CL" stop --keep-tabs >/dev/null 2>&1
 check "a real first run creates and uses exactly that dir" "1" "$([ -d "$NEW" ] && echo 1 || echo 0)"
@@ -605,12 +608,12 @@ RDIR="$FIX/rot-store"
 write_state() { # name sid cwd
   printf '[{"name":"%s","sid":"%s","cwd":"%s"}]\n' "$1" "$2" "$3" > "$STATEDIR/state.json"
 }
-run_start() { env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$RDIR" \
+run_start() { env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$RDIR" \
   CL_HANDOFF_FALLBACK_BASE="$FIX/rot-fb" bash "$CL" start 2>&1; }
 # The tab `cl start` would have opened. The agent exec fails here (no claude on
 # the fixture PATH) — deliberately: what matters is that the claim is committed
 # at the point launch ownership is granted, which happens first.
-run_tab() { env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="${2:-$RDIR}" \
+run_tab() { env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="${2:-$RDIR}" \
   CL_HANDOFF_FALLBACK_BASE="$FIX/rot-fb" CL_AGENT_REC="${4:-$FIX/agent-argv}" \
   bash "$CL" "$1" --rotate-from "${3:-$RDIR/$1.md}" 2>&1; }
 consumed_count() { ls "$RDIR/consumed" 2>/dev/null | grep -c . ; }
@@ -706,10 +709,10 @@ rm -f "$HOME/.claude/projects/p1/sid-keepalive.jsonl"
 # ===========================================================================
 echo "cl handoff writes a handoff from inside a session"
 HDIR2="$FIX/manual-store"; mkdir -p "$HDIR2"
-man_path=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$HDIR2" \
+man_path=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$HDIR2" \
   CL_SESSION_NAME="T-Big" bash "$CL" handoff --path 2>/dev/null)
 check "--path prints the path it would write" "$HDIR2/T-Big.md" "$man_path"
-printf 'hand written state\n' | env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" \
+printf 'hand written state\n' | env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" \
   CL_HANDOFF_DIR="$HDIR2" CL_SESSION_NAME="T-Big" bash "$CL" handoff >/dev/null 2>&1
 check "piping content in writes the file" "1" "$([ -f "$HDIR2/T-Big.md" ] && echo 1 || echo 0)"
 contains "…keeping what was piped in" "$(cat "$HDIR2/T-Big.md" 2>/dev/null)" "hand written state"
@@ -719,13 +722,13 @@ echo "…an empty handoff is refused, not written"
 # An empty file would satisfy every existence check while saying nothing.
 rm -f "$HDIR2/T-Empty.md"
 empty_rc=0
-printf '' | env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$HDIR2" \
+printf '' | env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$HDIR2" \
   CL_SESSION_NAME="T-Empty" bash "$CL" handoff >/dev/null 2>&1 || empty_rc=$?
 check "an empty pipe is rejected"        "1" "$empty_rc"
 check "…and no file is left behind"      "0" "$([ -e "$HDIR2/T-Empty.md" ] && echo 1 || echo 0)"
 
 echo "…and without a name it says so rather than guessing"
-noname_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$HDIR2" \
+noname_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$HDIR2" \
   bash "$CL" handoff --path 2>&1) || true
 contains "no CL_SESSION_NAME is an error, not a guess" "$noname_out" "no session name"
 
@@ -765,7 +768,7 @@ echo "a truncated handoff is not rotated from"
 TR="$FIX/truncated"; mkdir -p "$TR"
 printf '# Victim handoff\n\nIn flight: the parser refactor, currently ha' > "$TR/T-Big.md"
 write_state "T-Big" "sid-big" "$FIX/work1"
-tr_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$TR" \
+tr_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$TR" \
   CL_HANDOFF_FALLBACK_BASE="$FIX/tr-fb" bash "$CL" start 2>&1)
 not_contains "a handoff with no terminal marker does not rotate" "$tr_out" "--rotate-from"
 contains     "…it is called out as incomplete"                   "$tr_out" "INCOMPLETE"
@@ -776,7 +779,7 @@ check "…and not into consumed/"                     "0" "$(ls "$TR/consumed" 2
 
 echo "…and a second start does not keep re-rejecting it"
 write_state "T-Big" "sid-big" "$FIX/work1"
-tr2_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$TR" \
+tr2_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$TR" \
   CL_HANDOFF_FALLBACK_BASE="$FIX/tr-fb" bash "$CL" start 2>&1)
 not_contains "the quarantined file is gone, so nothing is re-reported" "$tr2_out" "INCOMPLETE"
 
@@ -785,7 +788,7 @@ echo "a COMPLETE handoff still rotates"
 CP="$FIX/complete"; mkdir -p "$CP"
 printf 'real work\n\n<!-- cl:clho:1:2:3:4 -->\n' > "$CP/T-Big.md"
 write_state "T-Big" "sid-big" "$FIX/work1"
-cp_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$CP" \
+cp_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$CP" \
   CL_HANDOFF_FALLBACK_BASE="$FIX/cp-fb" bash "$CL" start 2>&1)
 contains "a file with a valid terminal marker rotates" "$cp_out" "--rotate-from"
 
@@ -795,7 +798,7 @@ echo "the marker must be TERMINAL, not merely present"
 MP="$FIX/midprose"; mkdir -p "$MP"
 printf 'I considered writing <!-- cl:manual:2020-01-01T00:00:00Z --> here.\nThen I was cut off mid-th' > "$MP/T-Big.md"
 write_state "T-Big" "sid-big" "$FIX/work1"
-mp_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$MP" \
+mp_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$MP" \
   CL_HANDOFF_FALLBACK_BASE="$FIX/mp-fb" bash "$CL" start 2>&1)
 not_contains "a marker quoted mid-prose does not make a file complete" "$mp_out" "--rotate-from"
 contains     "…it is still incomplete"                                "$mp_out" "INCOMPLETE"
@@ -962,7 +965,7 @@ SID="$FIX/sid-guard"; mkdir -p "$SID"
 printf 'notes from the previous occupant\n\n<!-- cl:manual:2026-09-25T00:00:00Z@sid-OLD -->\n' \
   > "$SID/T-Big.md"
 write_state "T-Big" "sid-big" "$FIX/work1"
-sid_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$SID" \
+sid_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$SID" \
   CL_HANDOFF_FALLBACK_BASE="$FIX/sid-fb" bash "$CL" "T-Big" --rotate-from "$SID/T-Big.md" 2>&1)
 contains "a foreign session id is named, not silently accepted" "$sid_out" "DIFFERENT session"
 contains "…and the session resumes instead"                     "$sid_out" "resuming it instead"
@@ -975,20 +978,20 @@ echo "…but a marker with no session id is still honoured"
 # marker and rejected it as a foreign session.
 LEG="$FIX/legacy-marker"; mkdir -p "$LEG"
 printf 'older hand-written handoff\n\n<!-- cl:manual:2026-09-25T00:00:00Z -->\n' > "$LEG/T-Big.md"
-leg_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$LEG" \
+leg_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$LEG" \
   CL_HANDOFF_FALLBACK_BASE="$FIX/leg-fb" bash "$CL" "T-Big" --rotate-from "$LEG/T-Big.md" 2>&1)
 not_contains "a marker with no sid is not read as a foreign one" "$leg_out" "DIFFERENT session"
 check "…and it is consumed normally" "1" "$(ls "$LEG/consumed" 2>/dev/null | grep -c .)"
 
 echo "cl handoff stamps its own session id"
 ST="$FIX/stamp"; mkdir -p "$ST"
-printf 'by hand\n' | env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$ST" \
+printf 'by hand\n' | env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$ST" \
   CL_SESSION_NAME="T-Big" CL_SESSION_ID="sid-big" bash "$CL" handoff >/dev/null 2>&1
 contains "the marker carries the launched session id after '@'" "$(tail -1 "$ST/T-Big.md" 2>/dev/null)" "@sid-big"
 # Without an id it must stamp NONE rather than guess one by name: after a
 # rotation the newest row for a name is the replacement, so a guess would stamp
 # the successor's id onto the predecessor's handoff and make it look current.
-printf 'by hand\n' | env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$ST" \
+printf 'by hand\n' | env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" CL_HANDOFF_DIR="$ST" \
   CL_SESSION_NAME="T-Small" bash "$CL" handoff >/dev/null 2>&1
 not_contains "with no launched id, no id is invented" "$(tail -1 "$ST/T-Small.md" 2>/dev/null)" "@"
 
@@ -1022,7 +1025,7 @@ echo "archiving never overwrites, even when the chosen name is already taken"
 AR="$FIX/archive-collide"; mkdir -p "$AR/consumed"
 printf 'PRECIOUS existing file\n' > "$AR/src-a.md"
 printf 'SECOND file\n' > "$AR/src-b.md"
-arch=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash -c '
+arch=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash -c '
   eval "$(sed -n "/^_link_noclobber/,/^}/p;/^_reserve_and_move/,/^}/p;/^_archive_move/,/^}/p;/^name_component/,/^}/p" "$1")"
   # Force the first candidate to be occupied by seeding a file at every name the
   # generator could pick this second is impossible; instead prove the primitive:
@@ -1034,7 +1037,7 @@ arch=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash -c '
 contains "linking onto an occupied path is refused, not silently overwritten" "$arch" "REFUSED"
 contains "…and the occupant is untouched" "$arch" "one"
 # And the wrapper still succeeds by drawing another name.
-both=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash -c '
+both=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash -c '
   eval "$(sed -n "/^_link_noclobber/,/^}/p;/^_reserve_and_move/,/^}/p;/^_archive_move/,/^}/p;/^name_component/,/^}/p" "$1")"
   a=$(_archive_move "$2" consumed "T-Big" "$2/src-a.md")
   b=$(_archive_move "$2" consumed "T-Big" "$2/src-b.md")
@@ -1050,7 +1053,7 @@ echo "rollback never overwrites a newer handoff"
 NW="$FIX/newer-wins"; mkdir -p "$NW/consumed"
 printf 'OLDER\n\n<!-- cl:clho:6:6:6:6 -->\n' > "$NW/claimed.md"
 printf 'NEWER\n\n<!-- cl:clho:7:7:7:7 -->\n' > "$NW/T-Big.md"
-rb2=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$NW" bash -c '
+rb2=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$NW" bash -c '
   # _link_noclobber too: rollback_claim delegates the atomic move to it, and an
   # extraction missing it would fail with "command not found" rather than test
   # the guard.
@@ -1068,7 +1071,7 @@ printf 'body\n\n<!-- cl:clho:8:8:8:8 -->\n' > "$NA/T-Big.md"
 # A PATH with jq but NO agent on it: claude_cmd has no override, so absence is
 # how the refusal is reached.
 NOAGENT="$FIX/noagent-bin"; mkdir -p "$NOAGENT"; ln -sf "$(command -v jq)" "$NOAGENT/jq"
-na_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$NOAGENT:/usr/bin:/bin" CL_HANDOFF_DIR="$NA" \
+na_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$NOAGENT:/usr/bin:/bin" CL_HANDOFF_DIR="$NA" \
   CL_HANDOFF_FALLBACK_BASE="$FIX/na-fb" \
   bash "$CL" "T-Big" --rotate-from "$NA/T-Big.md" 2>&1)
 contains "it says the agent cannot be run" "$na_out" "cannot run the agent"
@@ -1094,7 +1097,7 @@ env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" TMUX_TMPDIR="$TMUX_TMPD
   bash "$CL" stop --keep-tabs >/dev/null 2>&1
 check "the saved row is marked resume-only" "1" \
   "$(jq -r '.[]|select(.name=="RoOnly")|.resume_only' "$STATEDIR/state.json" 2>/dev/null | grep -c true)"
-ro_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$RO" \
+ro_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$RO" \
   CL_HANDOFF_FALLBACK_BASE="$FIX/ro-fb2" bash "$CL" start 2>&1)
 not_contains "…so the next start does not rotate" "$ro_out" "--rotate-from"
 contains     "…it resumes, as promised"           "$ro_out" 'cl "RoOnly"'
@@ -1130,7 +1133,7 @@ printf 'work\n\n<!-- cl:clho:5:5:5:5 -->\n' > "$GONE/T-Gone.md"
 mkdir -p "$FIX/vanishing"
 printf '{"cwd":"%s"}\n{"customTitle":"T-Gone"}\n' "$FIX/vanishing" > "$HOME/.claude/projects/p1/sid-gone.jsonl"
 rmdir "$FIX/vanishing"
-gone_out=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$GONE" \
+gone_out=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$NOTMUX_PATH" CL_HANDOFF_DIR="$GONE" \
   CL_HANDOFF_FALLBACK_BASE="$FIX/gone-fb" CL_AGENT_REC="$FIX/gone-argv" \
   bash "$CL" "T-Gone" --rotate-from "$GONE/T-Gone.md" 2>&1)
 contains "it says the directory is gone" "$gone_out" "no longer exists"
@@ -1175,7 +1178,7 @@ echo "two claimers racing for one handoff: exactly one wins"
 # Claiming has to be atomic FROM THE SOURCE, which is what rename gives.
 CLM="$FIX/two-claimers"; mkdir -p "$CLM/consumed"
 printf 'the one handoff\n\n<!-- cl:clho:9:9:9:9 -->\n' > "$CLM/active.md"
-race=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash -c '
+race=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash -c '
   eval "$(sed -n "/^_link_noclobber/,/^}/p;/^_reserve_and_move/,/^}/p" "$1")"
   d="$2"
   # Both claimers pick their destination first, then contend for the source —
@@ -1198,7 +1201,7 @@ echo "a newer handoff published mid-claim is never destroyed"
 # is at the source at that instant, so nothing is silently dropped.
 MID="$FIX/mid-claim"; mkdir -p "$MID/consumed"
 printf 'OLDER generation\n\n<!-- cl:clho:1:1:1:1 -->\n' > "$MID/active.md"
-mid=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash -c '
+mid=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash -c '
   eval "$(sed -n "/^_reserve_and_move/,/^}/p" "$1")"
   d="$2"
   # Reserve the destination, then let a writer replace the active path before the
@@ -1215,7 +1218,7 @@ echo "a lost claimer leaves no empty reservation behind"
 # The reservation is created before the move, so a claimer that loses the race
 # must release it or consumed/ fills with zero-byte files that look like handoffs.
 LOSE="$FIX/lost-claim"; mkdir -p "$LOSE/consumed"
-lost=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash -c '
+lost=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" bash -c '
   eval "$(sed -n "/^_reserve_and_move/,/^}/p" "$1")"
   d="$2"
   _reserve_and_move "$d/nonexistent.md" "$d/consumed/orphan.md"; echo "rc=$?"
@@ -1247,7 +1250,7 @@ bash -n "$FNS_PLAN"  || { echo "FIXTURE FAILED: plan bundle does not parse"  >&2
 # Driven through a `claim_handoff` whose _archive_move is wrapped so the swap
 # happens exactly between validation and the rename — deterministic, not a sleep.
 swap_probe() { # <store> <replacement-content> <want_sid>  -> rc + stderr
-  env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" FNS_CLAIM="$FNS_CLAIM" bash -c '
+  env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" FNS_CLAIM="$FNS_CLAIM" bash -c '
     . "$FNS_CLAIM"
     CONSUMED_SUBDIR=consumed; INCOMPLETE_SUBDIR=incomplete
     MANUAL_MARKER_PREFIX="<!-- cl:manual:"
@@ -1288,7 +1291,7 @@ echo "…and the same swap through ordinary plan_rotation is refused too"
 # check-then-consume shape.
 SW3="$FIX/swap-plan"; mkdir -p "$SW3"
 printf 'validated and complete\n\n<!-- cl:clho:2:2:2:2 -->\n' > "$SW3/T-Swap.md"
-r3=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" FNS_PLAN="$FNS_PLAN" bash -c '
+r3=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" FNS_PLAN="$FNS_PLAN" bash -c '
   . "$FNS_PLAN"
   CONSUMED_SUBDIR=consumed; INCOMPLETE_SUBDIR=incomplete
   root="$2"
@@ -1303,7 +1306,7 @@ echo "…while an unswapped claim still succeeds"
 # The control: acceptance-after-the-move must not reject everything.
 SW4="$FIX/swap-none"; mkdir -p "$SW4"
 printf 'complete and unswapped\n\n<!-- cl:clho:3:3:3:3 -->\n' > "$SW4/T-Swap.md"
-r4=$(env -i HOME="$HOME" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" FNS_CLAIM="$FNS_CLAIM" bash -c '
+r4=$(env -i HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_VERIFY=0 PATH="$BASEPATH" FNS_CLAIM="$FNS_CLAIM" bash -c '
   . "$FNS_CLAIM"
   CONSUMED_SUBDIR=consumed; INCOMPLETE_SUBDIR=incomplete
   claim_handoff "$2" "T-Swap" >/dev/null 2>&1; echo "rc=$?"' _ "$CL" "$SW4" 2>&1)
