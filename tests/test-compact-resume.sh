@@ -325,9 +325,10 @@ check "…every ask goes out before any /compact is typed" "1" \
   "$([ -n "$last_ask" ] && [ -n "$first_compact" ] && [ "$last_ask" -lt "$first_compact" ] && echo 1 || echo 0)"
 check "each was typed /compact exactly once" "1 1 1" "$(typed_compact CompA) $(typed_compact CompB) $(typed_compact CompC)"
 check "…and each compaction was confirmed" "3" "$(grep -c 'compacted (968000 → 22000 tokens)' "$FIX/happy.out")"
-# Each agent takes ~2s for its turn and ~2s to compact: serially that is 12s+.
+# Each agent takes ~2s for its turn and ~2s to compact: one at a time
+# that alone adds 8s to the ~13s this takes, more on a loaded machine.
 check "three sessions cost about one window, not three (${happy_elapsed}s)" "1" \
-  "$([ "$happy_elapsed" -lt 14 ] && echo 1 || echo 0)"
+  "$([ "$happy_elapsed" -lt 18 ] && echo 1 || echo 0)"
 contains "the pointer names the .precompact file" "$(cat "$FIX/recv-CompA.txt")" "pre-compact request in \"$FIX/store/CompA.precompact\""
 # The request file is removed once answered, so its text is read back from the
 # tool_result the agent recorded when it followed the pointer.
@@ -698,6 +699,214 @@ req="$(cat "$FIX/req.out")"
 not_contains "nothing is compacted" "$req" "/compact"
 contains "a handoff lands" "$req" 'handoff written for "Req"'
 check "…and the row says handoff" "handoff" "$(row_field Req mode)"
+
+# ── the window runs out with somebody at the terminal ───────────────────────
+# A real terminal, as the operator has: the stop runs on its own pty, in the
+# foreground. Each "<text>=><answer>" is typed once its text has appeared. The
+# answer @Name is the number the list gives that session; ^D is end of input.
+PTY="$FIX/at-terminal.py"
+cat > "$PTY" <<'PYEOF'
+import os, pty, re, select, sys, time
+out, args, steps = sys.argv[1], sys.argv[2:], []
+while args[0] != "--":
+    steps.append(args.pop(0).split("=>", 1))
+args.pop(0)
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(args[0], args)
+seen, at, end, hung = "", 0, time.time() + 60, True
+while time.time() < end:
+    if select.select([fd], [], [], 0.2)[0]:
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            chunk = b""
+        if not chunk:
+            hung = False
+            break
+        seen += chunk.decode("utf-8", "replace")
+    while steps:
+        hit = seen.find(steps[0][0], at)
+        if hit < 0:
+            break
+        at = hit + len(steps[0][0])
+        answer = steps.pop(0)[1]
+        answer = re.sub(r"@(\w+)", lambda m: re.search(r'(\d+)\) "%s"' % m.group(1), seen).group(1), answer)
+        # A trailing \\ leaves the line unfinished: no Enter.
+        raw = b"\x04" if answer == "^D" else answer.encode() + b"\n"
+        os.write(fd, raw[:-2] if answer.endswith("\\") else raw)
+if hung:
+    os.kill(pid, 9)
+status = os.waitpid(pid, 0)[1]
+with open(out, "w") as fh:
+    fh.write(seen.replace("\r\n", "\n"))
+with open(out + ".rc", "w") as fh:
+    fh.write("hung\n" if hung else "%d\n" % os.WEXITSTATUS(status))
+PYEOF
+stop_tty() { # <out-file> <window> [step...] -> a stop at a terminal
+  local out="$1" win="$2" verb="${TTY_VERB:-stop --keep-tabs}"; shift 2
+  python3 "$PTY" "$out" "$@" -- \
+    env -i HOME="$HOME" PATH="$BASEPATH" TMUX_TMPDIR="$TMUX_TMPDIR" CL_HANDOFF_DIR="$FIX/store" TERM=xterm \
+    CL_HANDOFF_TIMEOUT=10 CL_HANDOFF_ATTEMPTS=1 CL_HANDOFF_VERIFY=2 CL_COMPACT_TIMEOUT="$win" CL_COMPACT_IDLE_POLL=1 \
+    bash "$CL" $verb
+}
+alive() { rtmux list-sessions 2>/dev/null | grep -c "^$1"; }
+
+echo "at a terminal, a slow session is waited for past the window"
+reset
+mk_agent Slow sid-sl ok 5
+stop_tty "$FIX/slow.out" 3
+slow="$(cat "$FIX/slow.out")"
+check "the operator is told who is still going" "1" "$(printf '%s\n' "$slow" | grep -cE 'still going after [3-6]s:$' | awk '{print ($1>0)}')"
+check "…a real wait being said in minutes" "10m 45s" "$( eval "$(awk '/^_human_secs\(\) \{/{f=1} f{print} f && /^}$/{exit}' "$CL")"; _human_secs 603; printf ' '; _human_secs 45)"
+contains "…by number and name" "$slow" '1) "Slow" — has not finished its turn'
+contains "…and how to cut it off" "$slow" "To cut it off, type 1 and press Enter"
+contains "…again after another window, now compacting" "$slow" '1) "Slow" — compacting'
+contains "left alone, it finishes and compacts" "$slow" '✓ "Slow" compacted'
+not_contains "…with no handoff asked for" "$slow" "for a handoff"
+check "…and is stopped, exit 0" "0 0" "$(alive Slow) $(cat "$FIX/slow.out.rc")"
+check "…logged as an ordinary compaction" "compact-resume ok" "$(log_field paths) $(log_field reasons)"
+
+echo "a session cut off is stopped as it is, without a second question"
+# It looks mid-task (AGENT_BUSY), so without the cut its kill is asked about.
+reset
+AGENT_BUSY=1 mk_agent Stuck sid-st silent
+sleep 0.5
+stop_tty "$FIX/cut.out" 3 'press Enter=>9' 'no number 9=>what' 'or "all" — still waiting=>1'
+cut="$(cat "$FIX/cut.out")"
+contains "a number not in the list cuts nothing" "$cut" "no number 9 in the list — still waiting"
+contains "…nor does anything else typed" "$cut" 'type a number from the list, or "all" — still waiting'
+contains "its number cuts it off" "$cut" '"Stuck" cut off'
+not_contains "…with no second question" "$cut" "Kill it anyway"
+not_contains "…and no handoff asked for" "$cut" "for a handoff"
+check "…it is stopped, exit 0" "0 0" "$(alive Stuck) $(cat "$FIX/cut.out.rc")"
+check "…and /compact was never typed" "0" "$(typed_compact Stuck)"
+check "the row resumes it as-is" "resume" "$(row_field Stuck mode)"
+check "…and the log says why" "resume cut-off compact-resume" "$(log_field paths) $(log_field reasons) $(log_field modes)"
+check "…and its request file is gone" "0" "$(ls "$FIX/store" 2>/dev/null | grep -c 'Stuck.precompact')"
+
+echo "the others are still waited for after one is cut off"
+reset
+mk_agent AStuck sid-as silent
+mk_agent BSteady sid-bs ok 6
+stop_tty "$FIX/one.out" 3 'press Enter=>@AStuck'
+one="$(cat "$FIX/one.out")"
+contains "AStuck is cut off" "$one" '"AStuck" cut off'
+not_contains "…and only it" "$one" '"BSteady" cut off'
+contains "…while BSteady finishes and compacts" "$one" '✓ "BSteady" compacted'
+check "…both are stopped, exit 0" "0 0 0" "$(alive AStuck) $(alive BSteady) $(cat "$FIX/one.out.rc")"
+
+echo "\"all\" cuts off every one still going, compacting or not"
+reset
+mk_agent AllA sid-aa silent
+AGENT_BUSY=1 mk_agent AllB sid-ab no-boundary
+sleep 0.5
+stop_tty "$FIX/all.out" 6 'press Enter=>all'
+check "both are cut off" "2" "$(grep -c 'cut off — not waiting' "$FIX/all.out")"
+contains "…one of them mid-compaction" "$(cat "$FIX/all.out")" '"AllB" — compacting'
+not_contains "…and neither is asked about again" "$(cat "$FIX/all.out")" "Kill it anyway"
+check "…both are stopped, exit 0" "0 0 0" "$(alive AllA) $(alive AllB) $(cat "$FIX/all.out.rc")"
+
+echo "one that compacted on its own keeps that when it is cut off"
+reset
+AGENT_BUSY=1 mk_agent AutoCut sid-ac auto-silent
+sleep 0.5
+stop_tty "$FIX/autocut.out" 3 'press Enter=>1'
+contains "it is said to be compacted already" "$(cat "$FIX/autocut.out")" "already compacted, has not finished its turn"
+check "…and is logged and saved as compact-resume" "compact-resume cut-off compact-resume" "$(log_field paths) $(log_field reasons) $(row_field AutoCut mode)"
+check "…and stopped, exit 0" "0 0" "$(alive AutoCut) $(cat "$FIX/autocut.out.rc")"
+
+echo "what was typed before the question is not an answer to it"
+reset
+mk_agent Early sid-ea ok 5
+stop_tty "$FIX/early.out" 3 'to finish up before /compact=>all'
+not_contains "nothing is cut off" "$(cat "$FIX/early.out")" "cut off —"
+contains "…and it compacts" "$(cat "$FIX/early.out")" '✓ "Early" compacted'
+
+echo "…not even half a line, finished by an Enter after it"
+reset
+mk_agent Half sid-hf ok 5
+stop_tty "$FIX/half.out" 3 'to finish up before /compact=>all\' 'press Enter=>'
+not_contains "nothing is cut off" "$(cat "$FIX/half.out")" "cut off —"
+contains "…and it compacts" "$(cat "$FIX/half.out")" '✓ "Half" compacted'
+
+echo "a number stays with its session, and two numbers are two"
+reset
+mk_agent NumA sid-n1 ok 2
+mk_agent NumB sid-n2 silent
+mk_agent NumC sid-n3 silent
+stop_tty "$FIX/num.out" 3 'press Enter=>' '"NumA" compacted=>' 'press Enter=>@NumB @NumC'
+check "the premise: NumA is in the first list and not in the last" "3 2" \
+  "$(awk '/still going after/{n++} /^   [0-9]\) "/{c[n]++} END{print c[1]" "c[n]}' "$FIX/num.out")"
+check "…each with the number it had" "1 1" \
+  "$(grep -o '[0-9]) "NumB"' "$FIX/num.out" | sort -u | grep -c .) $(grep -o '[0-9]) "NumC"' "$FIX/num.out" | sort -u | grep -c .)"
+check "both are cut off" "2" "$(grep -c 'cut off — not waiting' "$FIX/num.out")"
+check "…and the stop ends, exit 0" "0" "$(cat "$FIX/num.out.rc")"
+
+echo "end of input at the question is not an answer either"
+reset
+mk_agent Eof sid-eo ok 5
+stop_tty "$FIX/eof.out" 3 'press Enter=>^D'
+contains "it is still waited for, and compacts" "$(cat "$FIX/eof.out")" '✓ "Eof" compacted'
+
+echo "a session that exits ends its own wait"
+# GoneToo starts with Gone's name, which tmux alone would take for it.
+reset
+mk_agent Gone sid-gn silent
+mk_agent GoneToo sid-gt ok 6
+( sleep 9; rtmux kill-session -t "=Gone" ) >/dev/null 2>&1 &
+stop_tty "$FIX/gone.out" 3
+wait $!
+contains "the premise: it was being waited for" "$(cat "$FIX/gone.out")" '"Gone" — has not finished its turn'
+contains "it is said to have exited" "$(cat "$FIX/gone.out")" '"Gone" exited while cl was waiting'
+contains "…and the other still compacts" "$(cat "$FIX/gone.out")" '✓ "GoneToo" compacted'
+check "…and the stop ends, exit 0" "0" "$(cat "$FIX/gone.out.rc")"
+contains "…logged as exited" ",$(log_field reasons)," ",exited,"
+
+echo "…and one that exited before the question is not in the list"
+reset
+mk_agent Before sid-bf silent
+( sleep 4; rtmux kill-session -t "=Before" ) >/dev/null 2>&1 &
+stop_tty "$FIX/before.out" 8
+wait $!
+contains "it is said to have exited" "$(cat "$FIX/before.out")" '"Before" exited while cl was waiting'
+not_contains "…with nothing asked" "$(cat "$FIX/before.out")" "still going after"
+check "…and the stop ends, exit 0" "0" "$(cat "$FIX/before.out.rc")"
+
+echo "a tmux pane nobody is attached to is not somebody at a terminal"
+reset
+mk_agent Detached sid-dt silent
+rtmux new-session -d -s runner -x 200 -y 50 \
+  "env HOME='$HOME' PATH='$BASEPATH' CL_HANDOFF_DIR='$FIX/store' CL_HANDOFF_TIMEOUT=2 CL_HANDOFF_ATTEMPTS=1 CL_HANDOFF_VERIFY=2 CL_COMPACT_TIMEOUT=3 bash '$CL' stop --keep-tabs; echo \$? > '$FIX/detached.rc'; sleep 60"
+for _ in $(seq 1 40); do [ -s "$FIX/detached.rc" ] && break; sleep 1; done
+detached="$(rtmux capture-pane -p -J -t runner: -S - 2>/dev/null)"
+check "the stop ends by itself, exit 0" "0" "$(cat "$FIX/detached.rc" 2>/dev/null)"
+not_contains "…with no question put" "$detached" "still going after"
+contains "…falling back to a handoff" "$detached" 'no cl-done reply from "Detached"'
+
+echo "nor is a terminal that has been closed"
+# With hangups ignored the stop outlives its terminal, which still opens.
+{ echo "trap '' HUP"; awk '/^_stop_can_ask\(\) \{/{f=1} f{print} f && /^}$/{exit}' "$CL"
+  echo "_stop_can_ask; a=\$?; sleep 3; _stop_can_ask; echo \"\$a \$?\" > '$FIX/closed.rc'"; } > "$FIX/closed.sh"
+python3 -c 'import os, pty, sys, time
+pid, fd = pty.fork()
+if pid == 0: os.execv("/bin/bash", ["bash", sys.argv[1]])
+time.sleep(1.5); os.close(fd); time.sleep(3)' "$FIX/closed.sh"
+check "it can be asked while open, and not once closed" "0 1" "$(cat "$FIX/closed.rc" 2>/dev/null)"
+
+echo "cl compact at a terminal ends with the window too"
+reset
+mk_agent OnlyC sid-oc silent
+TTY_VERB="compact OnlyC" stop_tty "$FIX/onlyc.out" 3
+not_contains "no question is put" "$(cat "$FIX/onlyc.out")" "still going after"
+check "…it is reported, and left running" "1 1" "$(cat "$FIX/onlyc.out.rc") $(alive OnlyC)"
+
+echo "with nobody to answer, the window still ends the wait"
+reset
+mk_agent NoAsk sid-na silent
+stop_run "$FIX/noask.out" CL_COMPACT_TIMEOUT=3 CL_HANDOFF_TIMEOUT=2
+not_contains "no question is put" "$(cat "$FIX/noask.out")" "still going after"
+contains "…and it falls back to a handoff" "$(cat "$FIX/noask.out")" 'no cl-done reply from "NoAsk"'
 
 # ── cl start ────────────────────────────────────────────────────────────────
 # A stand-in claude that records its argv. FAIL_ON_PROMPT makes it refuse a
