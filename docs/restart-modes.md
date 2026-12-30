@@ -224,20 +224,31 @@ window opens once every pre-compact ask has gone out and been checked, as the
 handoff budget does. Dispatch is bounded per session instead, by
 `CL_HANDOFF_SEND_TIMEOUT` (default 20s) for each send, plus one re-type of an
 ask that did not arrive whole (never into a session still working, whose input
-is queued). Worst-case wall clock for a stop is therefore
+is queued). Worst-case wall clock for an unattended stop is therefore
 `CL_COMPACT_TIMEOUT + CL_HANDOFF_BUDGET` plus dispatch, plus the `/compact`
 send for a session that replies just before the window closes (each bounded by
 `CL_HANDOFF_SEND_TIMEOUT`). Dispatch grows with the number of sessions: about a
 second for a healthy pane, up to twice `CL_HANDOFF_SEND_TIMEOUT` for a wedged
 one.
 
+**When the window runs out at a terminal, the operator decides.** `cl stop`
+lists the sessions still going, numbered, and keeps waiting for them. Typing a
+number (or `all`) and Enter cuts that session off: it is stopped as it is, with
+no handoff and no second question, and resumes from there. No answer means keep
+waiting; the list comes back every `CL_COMPACT_TIMEOUT`. So an attended stop has
+no worst case of its own. "At a terminal" means input and messages are both on
+it and the stop is in its foreground. Otherwise nobody can answer, and the
+window ends the wait. `cl compact` always ends with the window.
+
 ### Fallbacks
 
 | what went wrong | what happens |
 |---|---|
-| no `cl-done` token in time | skip `/compact`; fall back to `handoff` |
+| no `cl-done` token in time, unattended | skip `/compact`; fall back to `handoff` |
+| cut off by the operator after the window | stop it, **resume as-is**; reason `cut-off` |
+| exited while waited for past the window | **resume as-is**; reason `exited` |
 | a boundary appears before `/compact` | `/compact` skipped; treated as compacted |
-| no manual boundary in time after `/compact` | **resume as-is**, not a handoff: an ask would queue behind the compaction and be written from the 20k summary **(R)** |
+| no manual boundary in time after `/compact`, unattended | **resume as-is**, not a handoff: an ask would queue behind the compaction and be written from the 20k summary **(R)** |
 | resume fails at start | resume plainly, report; never rotate from an unrequested handoff |
 | `--no-handoff` | **skips compaction too**: stop now, resume as-is (the fast stop) |
 | `--require-handoff` | forces `handoff` for this stop |

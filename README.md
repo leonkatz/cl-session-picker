@@ -463,8 +463,11 @@ default. `CL_COMPACT_TIMEOUT` (default 600s) bounds the **waiting**, for all
 sessions at once; like the handoff budget it starts once every session has been
 asked, and the asking is never cut short (each send is bounded by
 `CL_HANDOFF_SEND_TIMEOUT`, and an ask that did not arrive whole is re-typed
-once, though never into a session still working, whose input is queued). If no
-token arrives in time the session is asked for a
+once, though never into a session still working, whose input is queued). When it
+runs out, a stop at a terminal lists who is still going and keeps waiting; type
+a number (or `all`) to cut a session off, which stops it as it is, to resume
+from there. A stop nobody can answer (a script, a hook) does not wait on: if no
+token has arrived the session is asked for a
 handoff instead; if a session compacts on its own before `/compact`, it is not
 compacted twice; if no compaction is confirmed after `/compact`, it resumes
 as-is. A handoff written by hand with `cl handoff` is not used by a
